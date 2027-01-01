@@ -71,7 +71,7 @@ Planetary, dwarf-world, lunar, and comet radii are **true-to-life in meters** so
 
 ## System View (`SYSTEM_VIEW`) & Hierarchical Navigation
 
-- **System View**: Anchored at `(0, 0, 0)` with zoom range `320,000 km` – `28,000,000 km` and five quick-jump vantages (**Full System**, **Inner Planets**, **Outer Giants**, **Top-Down North**, **Edge-On Planes**). Moon labels stay unobtrusively hidden when overlapping their parent planet (`< 34 px` screen separation) and reveal smoothly as you zoom into a planetary system.
+- **System View**: Anchored at `(0, 0, 0)` with zoom range `320,000 km` – `28,000,000 km` and five quick-jump vantages (**Full System**, **Inner Planets**, **Outer Giants**, **Top-Down North**, **Edge-On Planes**). All 24 orbital paths render at full brightness in System View; when centered on a specific body, other bodies' orbital paths fade dynamically by altitude—invisible when close (`<= 0.55×` default view altitude), subtly diminished at default orbital view (`~20%`, or `~29%` for direct planetary moons), and smoothly returning to full brightness as you zoom out into surrounding space. Moon labels stay unobtrusively hidden when overlapping their parent planet (`< 34 px` screen separation) and reveal smoothly as you zoom into a planetary system.
 - **Two-Tier HUD (`HudController.js`)**:
   - Primary bar: `System` | `Sun` | `Mercury` through `Pluto` (including `Ceres`) | `Comets`.
   - Contextual secondary bar (`#satellite-bar`): Automatically displays the active planetary system's moons (e.g., `JUPITER MOONS: Io · Europa · Ganymede · Callisto`) or the 3 comets (`1P/Halley · 67P/C–G · Hale–Bopp`), while keeping `Terrain Relief` enabled exclusively on bodies with real 3D elevation models.

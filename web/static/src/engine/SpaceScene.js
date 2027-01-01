@@ -217,7 +217,7 @@ export class SpaceScene {
     // True 3D Keplerian orbital paths (each anchored to its parent body's live position64)
     this.orbitsGroup = new THREE.Group();
     this.scene.add(this.orbitsGroup);
-    /** @type {Array<{ body: any, parentId: string, line: THREE.LineLoop, samples: any[], baseColor: THREE.Color }>} */
+    /** @type {Array<{ body: any, parentId: string, line: THREE.LineLoop, samples: any[], baseColor: THREE.Color, baseOpacity: number }>} */
     this.orbitEntries = [];
     this._buildOrbitPaths();
 
@@ -260,10 +260,11 @@ export class SpaceScene {
       geom.setAttribute('color', new THREE.BufferAttribute(colors, 3));
 
       const baseColor = new THREE.Color(body.orbitVisual?.color || body.swatch);
+      const baseOpacity = body.orbitVisual?.opacity ?? 0.45;
       const mat = new THREE.LineBasicMaterial({
         vertexColors: true,
         transparent: true,
-        opacity: body.orbitVisual?.opacity ?? 0.45,
+        opacity: baseOpacity,
         blending: THREE.AdditiveBlending,
         depthWrite: false,
       });
@@ -279,6 +280,7 @@ export class SpaceScene {
         line,
         samples,
         baseColor,
+        baseOpacity,
       };
       this._shadeOrbitColors(entry, 0);
       this.orbitEntries.push(entry);
@@ -584,7 +586,27 @@ export class SpaceScene {
       sunRel.z * SPACE_SCALE
     );
 
-    // Position each closed orbital ring relative to its parent body
+    // Compute distance-driven fade for non-active orbital paths when centered on a body.
+    // System View (activeBodyId === null) keeps every orbital path at full baseOpacity.
+    const activeBody = activeBodyId !== null ? BODY_MAP[activeBodyId] : null;
+    let otherOrbitFactor = 1.0;
+    let childMoonOrbitFactor = 1.0;
+    if (activeBody) {
+      const activeRel = sub64(activeBody.position64, cameraWorldPos64);
+      const activeDist = Math.hypot(activeRel.x, activeRel.y, activeRel.z);
+      const activeAlt = Math.max(0, activeDist - activeBody.radius);
+      const refAlt = Math.max(activeBody.defaultView?.altitude || activeBody.radius * 2.5, 1);
+      const logZoom = Math.log2(Math.max(activeAlt / refAlt, 1e-4));
+
+      // Invisible when very close (<= 0.55x default altitude), diminished (~20%) at default
+      // view (1.0x), and smoothly ramping to 100% as you zoom out into wider space.
+      const tOther = THREE.MathUtils.smoothstep(logZoom, -0.8625, 3.585);
+      const tChild = THREE.MathUtils.smoothstep(logZoom, -0.8625, 2.4594);
+      otherOrbitFactor = Math.pow(tOther, 0.7);
+      childMoonOrbitFactor = Math.pow(tChild, 0.7);
+    }
+
+    // Position and modulate each closed orbital ring relative to its parent body
     for (const orbitEntry of this.orbitEntries) {
       const parentPos64 = BODY_MAP[orbitEntry.parentId]?.position64 || ORIGIN_64;
       const rel = sub64(parentPos64, cameraWorldPos64);
@@ -593,6 +615,17 @@ export class SpaceScene {
         rel.y * SPACE_SCALE,
         rel.z * SPACE_SCALE
       );
+
+      let factor = 1.0;
+      if (activeBody && orbitEntry.body.id !== activeBodyId) {
+        const isChildMoon =
+          activeBody.type !== 'star' && orbitEntry.parentId === activeBodyId;
+        factor = isChildMoon ? childMoonOrbitFactor : otherOrbitFactor;
+      }
+
+      const opacity = orbitEntry.baseOpacity * factor;
+      orbitEntry.line.material.opacity = opacity;
+      orbitEntry.line.visible = opacity > 0.002;
     }
 
     for (const [id, entry] of this.proxies) {
