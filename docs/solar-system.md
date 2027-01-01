@@ -55,8 +55,8 @@ Defined in `SOLAR_SYSTEM_SLOTS` (`web/static/src/config/bodies.js`), leaving non
 ## Radiant Sun & Heliocentric Lighting (`SunRenderer.js`)
 
 - **Procedural Sun (`SunRenderer.js`)**: Shared across Pass 1 (space proxy) and Pass 2 (`SunGlobe`) for an invisible transition:
-  - Animated 3D domain-warped Simplex fBM boiling photosphere with active sunspot belts, faculae, limb darkening, and 3 selectable spectral modes (`Photosphere Visible`, `Chromosphere H-Alpha`, `Extreme UV SDO 171 Å`).
-  - Distance-invariant volumetric corona shader using ray closest-approach impact parameter (`1.0` at limb -> `0.0` at `1.9×` radius) with animated 3D coronal streamers.
+  - Animated boiling photosphere powered by a shared `256×256` RGBA tileable 3D noise `DataTexture` (2-lookup domain warp + single 5-octave orthonormal-rotated multi-scale fBM = 7 hardware-bilinear texture lookups per pixel across all 3 spectral modes: `Photosphere Visible`, `Chromosphere H-Alpha`, `Extreme UV SDO 171 Å`).
+  - Distance-invariant volumetric corona shader using ray closest-approach impact parameter (`1.0` at limb -> `0.0` at `1.9×` radius) with outer-edge early discard and 2 texture-backed 3D streamer lookups.
   - 6 animated 3D magnetic prominence loops arching off active solar regions.
   - Wide-angle starlight glare halo sprite in `SpaceScene` that softens smoothly on close approach.
 - **Physical Lighting**:

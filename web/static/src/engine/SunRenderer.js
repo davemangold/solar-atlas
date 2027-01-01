@@ -1,79 +1,84 @@
 import * as THREE from 'three';
 import { DEG2RAD, geodeticToUnit } from '../math/float64.js';
 
-// Shared compact 3D Simplex Noise GLSL chunk (Ashima/Gustavson public domain)
-const NOISE_GLSL = /* glsl */ `
-  vec4 permute(vec4 x) { return mod(((x * 34.0) + 1.0) * x, 289.0); }
-  vec4 taylorInvSqrt(vec4 r) { return 1.79284291400159 - 0.85373472095314 * r; }
+// Shared 256x256 tileable RGBA DataTexture powering hardware-bilinear 3D value noise:
+//  - R, G store slice z and slice z+1 (shifted by +37,+17) for 3D noise field #1
+//  - B, A store slice z and slice z+1 (shifted by +37,+17) for independent 3D noise field #2
+// Gives two uncorrelated C1-smooth 3D noise samples in a single texture2D() lookup!
+let _sharedNoiseTex = null;
 
-  float snoise(vec3 v) {
-    const vec2 C = vec2(1.0 / 6.0, 1.0 / 3.0);
-    const vec4 D = vec4(0.0, 0.5, 1.0, 2.0);
+function getSharedNoiseTexture() {
+  if (_sharedNoiseTex) return _sharedNoiseTex;
 
-    vec3 i  = floor(v + dot(v, C.yyy));
-    vec3 x0 = v - i + dot(i, C.xxx);
+  const size = 256;
+  const mask = size - 1;
+  const fieldA = new Uint8Array(size * size);
+  const fieldB = new Uint8Array(size * size);
 
-    vec3 g = step(x0.yzx, x0.xyz);
-    vec3 l = 1.0 - g;
-    vec3 i1 = min(g.xyz, l.zxy);
-    vec3 i2 = max(g.xyz, l.zxy);
+  // Deterministic LCG so solar features stay stable across reloads
+  let seed = 133791;
+  const nextByte = () => {
+    seed = (seed * 1664525 + 1013904223) >>> 0;
+    return (seed >>> 24) & 0xff;
+  };
 
-    vec3 x1 = x0 - i1 + C.xxx;
-    vec3 x2 = x0 - i2 + C.yyy;
-    vec3 x3 = x0 - D.yyy;
-
-    i = mod(i, 289.0);
-    vec4 p = permute(permute(permute(
-              i.z + vec4(0.0, i1.z, i2.z, 1.0))
-            + i.y + vec4(0.0, i1.y, i2.y, 1.0))
-            + i.x + vec4(0.0, i1.x, i2.x, 1.0));
-
-    float n_ = 1.0 / 7.0;
-    vec3 ns = n_ * D.wyz - D.xzx;
-
-    vec4 j = p - 49.0 * floor(p * ns.z * ns.z);
-    vec4 x_ = floor(j * ns.z);
-    vec4 y_ = floor(j - 7.0 * x_);
-
-    vec4 x = x_ * ns.x + ns.yyyy;
-    vec4 y = y_ * ns.x + ns.yyyy;
-    vec4 h = 1.0 - abs(x) - abs(y);
-
-    vec4 b0 = vec4(x.xy, y.xy);
-    vec4 b1 = vec4(x.zw, y.zw);
-
-    vec4 s0 = floor(b0) * 2.0 + 1.0;
-    vec4 s1 = floor(b1) * 2.0 + 1.0;
-    vec4 sh = -step(h, vec4(0.0));
-
-    vec4 a0 = b0.xzyw + s0.xzyw * sh.xxyy;
-    vec4 a1 = b1.xzyw + s1.xzyw * sh.zzww;
-
-    vec3 p0 = vec3(a0.xy, h.x);
-    vec3 p1 = vec3(a0.zw, h.y);
-    vec3 p2 = vec3(a1.xy, h.z);
-    vec3 p3 = vec3(a1.zw, h.w);
-
-    vec4 norm = taylorInvSqrt(vec4(dot(p0, p0), dot(p1, p1), dot(p2, p2), dot(p3, p3)));
-    p0 *= norm.x;
-    p1 *= norm.y;
-    p2 *= norm.z;
-    p3 *= norm.w;
-
-    vec4 m = max(0.6 - vec4(dot(x0, x0), dot(x1, x1), dot(x2, x2), dot(x3, x3)), 0.0);
-    m = m * m;
-    return 42.0 * dot(m * m, vec4(dot(p0, x0), dot(p1, x1), dot(p2, x2), dot(p3, x3)));
+  for (let i = 0; i < size * size; i++) {
+    fieldA[i] = nextByte();
+    fieldB[i] = nextByte();
   }
 
-  float fbm4(vec3 p) {
-    float v = 0.0;
-    float a = 0.5;
-    for (int i = 0; i < 4; i++) {
-      v += a * snoise(p);
-      p = p * 2.07 + vec3(13.1, -7.4, 5.7);
-      a *= 0.5;
+  const data = new Uint8Array(size * size * 4);
+  for (let y = 0; y < size; y++) {
+    const yShift = (y + 17) & mask;
+    for (let x = 0; x < size; x++) {
+      const xShift = (x + 37) & mask;
+      const idx = y * size + x;
+      const idxShift = yShift * size + xShift;
+      const out = idx * 4;
+      data[out] = fieldA[idx];
+      data[out + 1] = fieldA[idxShift];
+      data[out + 2] = fieldB[idx];
+      data[out + 3] = fieldB[idxShift];
     }
-    return v;
+  }
+
+  const tex = new THREE.DataTexture(data, size, size, THREE.RGBAFormat);
+  tex.colorSpace = THREE.NoColorSpace;
+  tex.flipY = false;
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.minFilter = THREE.LinearFilter;
+  tex.magFilter = THREE.LinearFilter;
+  tex.generateMipmaps = false;
+  tex.needsUpdate = true;
+
+  _sharedNoiseTex = tex;
+  return tex;
+}
+
+// Fast hardware-filtered 3D value noise using a single texture2D() read per octave,
+// paired with an exact orthonormal rotation matrix between octaves for isotropic plasma.
+const FAST_NOISE_GLSL = /* glsl */ `
+  uniform sampler2D uNoiseTex;
+
+  const mat3 OCTAVE_ROT = mat3(
+     0.00,  0.80,  0.60,
+    -0.80,  0.36, -0.48,
+    -0.60, -0.48,  0.64
+  );
+
+  // Returns two independent C1-smooth 3D noise values in [-1, 1] from 1 texture read
+  vec2 vnoise2(vec3 x) {
+    vec3 p = floor(x);
+    vec3 f = fract(x);
+    f = f * f * (3.0 - 2.0 * f);
+    vec2 uv = (p.xy + vec2(37.0, 17.0) * p.z) + f.xy;
+    vec4 s = texture2D(uNoiseTex, (uv + vec2(0.5)) / 256.0);
+    return vec2(mix(s.r, s.g, f.z), mix(s.b, s.a, f.z)) * 2.0 - 1.0;
+  }
+
+  float vnoise(vec3 x) {
+    return vnoise2(x).x;
   }
 `;
 
@@ -99,7 +104,7 @@ const PHOTOSPHERE_FRAG = /* glsl */ `
   varying vec3 vWorldNormal;
   varying vec3 vWorldPos;
 
-  ${NOISE_GLSL}
+  ${FAST_NOISE_GLSL}
 
   void main() {
     vec3 dir = normalize(vUnitPos);
@@ -107,28 +112,39 @@ const PHOTOSPHERE_FRAG = /* glsl */ `
     vec3 V = normalize(cameraPosition - vWorldPos);
     float ndotv = clamp(dot(N, V), 0.0, 1.0);
 
-    // Slow differential solar rotation + turbulent domain-warped convection
-    float t = uTime * 0.055;
-    vec3 p = dir * 3.8;
-    vec3 warp = vec3(
-      fbm4(p + vec3(t, -t * 0.6, t * 0.4)),
-      fbm4(p + vec3(-t * 0.5, t * 0.8, -t * 0.3) + vec3(4.3)),
-      fbm4(p + vec3(t * 0.3, t * 0.5, -t * 0.7) + vec3(9.1))
-    );
+    // 1. Cheap 2-lookup turbulent 3D domain warp (replaces 12 analytic snoise calls)
+    float t = uTime * 0.085;
+    vec3 wp = dir * 4.2;
+    vec2 w0 = vnoise2(wp + vec3(t, -t * 0.6, t * 0.4));
+    vec2 w1 = vnoise2(OCTAVE_ROT * wp * 1.9 + vec3(-t * 0.5, t * 0.8, -t * 0.3));
+    vec3 warp = vec3(w0.x + w1.x * 0.45, w0.y - w1.y * 0.45, w1.x + w0.y * 0.45);
 
-    float superGranule = fbm4(dir * 4.5 + warp * 0.75 + vec3(0.0, t * 0.4, 0.0));
-    float fineGranule = fbm4(dir * 16.5 + warp * 1.15 - vec3(t * 0.9, 0.0, t * 0.6));
-    float microCells = snoise(dir * 38.0 + warp * 1.6 + vec3(t * 1.4));
+    // 2. Single shared 5-octave multi-scale plasma pass (5 texture reads total)
+    //    Coarse octaves (.x) drive supergranulation, (.y) drive independent sunspots/faculae,
+    //    fine octaves drive granulation, H-Alpha filaments, and EUV coronal loops.
+    vec3 q = dir * 5.2 + warp * 0.82 + vec3(0.0, t * 0.35, 0.0);
+    vec2 o0 = vnoise2(q);
+    q = OCTAVE_ROT * q * 2.04 + vec3(-t * 0.35, t * 0.25, t * 0.30);
+    vec2 o1 = vnoise2(q);
+    q = OCTAVE_ROT * q * 2.06 + vec3(t * 0.45, -t * 0.30, -t * 0.25);
+    float o2 = vnoise(q);
+    q = OCTAVE_ROT * q * 2.05 - vec3(t * 0.55, 0.0, t * 0.40);
+    float o3 = vnoise(q);
+    q = OCTAVE_ROT * q * 2.04 + vec3(t * 0.70);
+    float o4 = vnoise(q);
 
-    // Active magnetic sunspot belt near ±10°..±28° latitude
+    float superGranule = (o0.x * 0.68 + o1.x * 0.32) * 1.18;
+    float fineGranule = (o2 * 0.54 + o3 * 0.30 + o4 * 0.16) * 1.24;
+
+    // Active magnetic sunspot belt near ±10°..±28° latitude (uses free .y channel of o0/o1)
     float beltMask = exp(-pow((abs(dir.y) - 0.25) * 4.8, 2.0));
-    float spotNoise = fbm4(dir * 5.2 + warp * 0.35 + vec3(1.7, -2.3, 0.9));
-    float sunspots = smoothstep(-0.34, -0.58, spotNoise) * beltMask;
-    float faculae = smoothstep(0.36, 0.68, spotNoise) * beltMask;
+    float spotNoise = (o0.y * 0.66 + o1.y * 0.34) * 1.25;
+    float sunspots = smoothstep(-0.28, -0.56, spotNoise) * beltMask;
+    float faculae = smoothstep(0.28, 0.62, spotNoise) * beltMask;
 
-    // Combine plasma heat signal in [0, 1.4+]
-    float plasma = 0.58 + superGranule * 0.28 + fineGranule * 0.19 + microCells * 0.06;
-    plasma = plasma - sunspots * 0.62 + faculae * 0.38;
+    // Combine plasma heat signal in [0, 1.45]
+    float plasma = 0.58 + superGranule * 0.30 + fineGranule * 0.24;
+    plasma = plasma - sunspots * 0.64 + faculae * 0.40;
     plasma = clamp(plasma, 0.04, 1.45);
 
     // Physical limb darkening + incandescent chromospheric rim flare
@@ -143,8 +159,8 @@ const PHOTOSPHERE_FRAG = /* glsl */ `
       vec3 hotOrange = vec3(1.65, 0.66, 0.16);
       vec3 flareWhite = vec3(2.2, 1.65, 0.95);
 
-      float filament = abs(fbm4(dir * 9.5 + warp * 1.35 + vec3(t * 0.5)));
-      float h = clamp(plasma * 0.82 + (1.0 - filament) * 0.35, 0.0, 1.4);
+      float filament = abs(o1.x * 0.52 + o2 * 0.48) * 1.35;
+      float h = clamp(plasma * 0.82 + (1.0 - clamp(filament, 0.0, 1.0)) * 0.36, 0.0, 1.4);
       col = mix(deepRed, midCrimson, smoothstep(0.08, 0.45, h));
       col = mix(col, hotOrange, smoothstep(0.45, 0.88, h));
       col = mix(col, flareWhite, smoothstep(0.88, 1.32, h));
@@ -157,7 +173,7 @@ const PHOTOSPHERE_FRAG = /* glsl */ `
       vec3 brightGold = vec3(2.05, 1.42, 0.36);
       vec3 euvCore = vec3(2.5, 2.35, 1.85);
 
-      float ridge = 1.0 - abs(snoise(dir * 11.0 + warp * 1.5 - vec3(t * 0.7)));
+      float ridge = 1.0 - abs(o2 * 0.64 + o3 * 0.36) * 1.35;
       float loops = pow(clamp(ridge, 0.0, 1.0), 3.0) * (0.45 + 0.9 * beltMask);
       float euv = clamp(plasma * 0.65 + loops * 0.85 + faculae * 0.45, 0.0, 1.5);
       col = mix(darkBase, goldMid, smoothstep(0.08, 0.48, euv));
@@ -201,7 +217,7 @@ const CORONA_FRAG = /* glsl */ `
 
   varying vec3 vOffsetNorm;
 
-  ${NOISE_GLSL}
+  ${FAST_NOISE_GLSL}
 
   void main() {
     vec3 c = uCamOffsetNorm;
@@ -213,17 +229,19 @@ const CORONA_FRAG = /* glsl */ `
     vec3 closestPt = c + rayDir * tClosest;
     float b = length(closestPt);
 
-    // Smooth radial intensity: peaks at solar limb (b <= 1.0), feathers to exact 0 at uOuterScale
+    // Early-out outside the visible corona shell before evaluating streamer noise
     float radialT = clamp((b - 1.0) / max(0.05, uOuterScale - 1.0), 0.0, 1.0);
+    if (radialT >= 0.995) discard;
+
     float baseFalloff = pow(1.0 - radialT, 3.3);
     float innerFlare = exp(-max(0.0, b - 1.0) * 7.2) * 1.15;
 
-    // Animated 3D coronal streamers radiating outward around the limb
+    // Animated 3D coronal streamers via 2 fast texture lookups
     vec3 dir = normalize(closestPt + vec3(1e-5));
-    float t = uTime * 0.14;
-    float streamA = snoise(dir * 5.5 + vec3(t, -t * 0.6, t * 0.4));
-    float streamB = snoise(dir * 12.0 - vec3(t * 0.8, t * 0.5, -t * 0.7));
-    float streamers = 0.72 + 0.32 * streamA + 0.16 * streamB;
+    float t = uTime * 0.16;
+    float streamA = vnoise(dir * 6.5 + vec3(t, -t * 0.6, t * 0.4));
+    float streamB = vnoise(OCTAVE_ROT * dir * 13.5 - vec3(t * 0.8, t * 0.5, -t * 0.7));
+    float streamers = 0.72 + 0.36 * streamA + 0.18 * streamB;
     float radialMask = smoothstep(1.0, 0.0, radialT);
     float corona = (baseFalloff * streamers * 0.92 + innerFlare) * radialMask;
 
@@ -373,10 +391,11 @@ export function createSunVisuals(radius, opts = {}) {
   const detail = opts.detail || 'local';
   const includeHalo = opts.includeHalo ?? false;
   const outerCoronaScale = 1.9;
+  const noiseTex = getSharedNoiseTexture();
 
   const group = new THREE.Group();
 
-  // 1. Animated boiling photosphere sphere
+  // 1. Animated boiling photosphere sphere (7 fast texture reads/pixel)
   const segW = detail === 'local' ? 128 : 64;
   const segH = detail === 'local' ? 96 : 48;
   const photoGeom = new THREE.SphereGeometry(radius, segW, segH);
@@ -384,12 +403,14 @@ export function createSunVisuals(radius, opts = {}) {
     vertexShader: PHOTOSPHERE_VERT,
     fragmentShader: PHOTOSPHERE_FRAG,
     uniforms: {
+      uNoiseTex: { value: noiseTex },
       uTime: { value: 0 },
       uMode: { value: 0 },
     },
   });
   const photosphere = new THREE.Mesh(photoGeom, photoMat);
   photosphere.userData.bodyId = 'sun';
+  photosphere.renderOrder = 0;
   group.add(photosphere);
 
   // 2. Volumetric ray-impact-parameter corona shell (seamless at every distance)
@@ -398,6 +419,7 @@ export function createSunVisuals(radius, opts = {}) {
     vertexShader: CORONA_VERT,
     fragmentShader: CORONA_FRAG,
     uniforms: {
+      uNoiseTex: { value: noiseTex },
       uRadius: { value: radius },
       uOuterScale: { value: outerCoronaScale },
       uCamOffsetNorm: { value: new THREE.Vector3(0, 0, 5) },

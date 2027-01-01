@@ -14,7 +14,7 @@ A single-binary Go + Three.js (standard JavaScript) web application demonstratin
    - **System View:** Dedicated heliocentric overview preset (`System`, to the left of `Sun`) with quick vantage angles (*Oblique Ecliptic*, *Top-Down North*, *Edge-On Planes*, *Inner System*), glowing distant beacons, 60fps clickable body labels, and moving-target flights.
 
 3. **Radiant Procedural Sun & Two-Pass Pipeline (`web/static/src/engine/SunRenderer.js`, `MultiPlanetEngine.js`, `SpaceScene.js`)**
-   - **Flyable Sun (`SunRenderer.js`):** Animated 3D domain-warped boiling photosphere (with Photosphere, H-Alpha Chromosphere, and SDO 171 Å EUV views), distance-invariant volumetric coronal streamers, 3D magnetic prominence loops, and starlight halo glare.
+   - **Flyable Sun (`SunRenderer.js`):** Animated boiling photosphere powered by a fast texture-backed 3D noise shader (with Photosphere, H-Alpha Chromosphere, and SDO 171 Å EUV views), distance-invariant volumetric coronal streamers, 3D magnetic prominence loops, and starlight halo glare.
    - **Pass 1 (Space Scene):** Starfield, heliocentric zero-decay `PointLight` at the Sun, parent-anchored 3D Keplerian orbital paths, radiant Sun body, and lightweight distant proxy spheres textured dynamically from the same live root imagery tiles as Pass 2.
    - **Clear Depth Buffer**
    - **Pass 2 (Local Body Scene):** High-res quadtree imagery + displaced 3D terrain meshes (or full-detail procedural Sun) for *only* the active body, using tight altitude-adaptive near/far clipping planes and a readiness gate.
