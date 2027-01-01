@@ -47,9 +47,9 @@ Defined in `SOLAR_SYSTEM_SLOTS` (`web/static/src/config/bodies.js`), leaving non
 - `updateSystemState(BODIES, simOrbitDays, simSpinDays)` resolves parent-before-child positions and body-to-world orientation quaternions (`tiltQuat * spinQuat`) in place every frame while playing, and `spaceScene.refreshOrbitTrails(simOrbitDays)` updates prograde trail highlights live.
 - `FlightController` orbits planets in their inertial tilted equatorial frame (`body.tiltQuat`), so continents spin smoothly West → East beneath a steady camera while moving-target Bezier flights dynamically track orbiting worlds up to `100×` speed.
 
-## God's Eye View (`GODS_EYE_VIEW`)
+## System View (`SYSTEM_VIEW`)
 
-- First-class heliocentric overview preset anchored at `(0, 0, 0)` with four quick-jump vantages (**Oblique Ecliptic**, **Top-Down North**, **Edge-On Planes**, **Inner System**) and zoom range `320,000 km` – `12,000,000 km`.
+- First-class heliocentric overview preset placed to the left of **Sun** in the preset bar (`System | Sun, Earth, Moon, Mars`), anchored at `(0, 0, 0)` with four quick-jump vantages (**Oblique Ecliptic**, **Top-Down North**, **Edge-On Planes**, **Inner System**) and zoom range `320,000 km` – `12,000,000 km`.
 - Renders the entire Solar System in Pass 1 (`SpaceScene`) with constant screen-size glowing locator beacons (auto-fading as worlds grow large on approach), 60fps projected clickable labels, and generous screen-space beacon picking so clicking any moving world dives smoothly into its orbit.
 
 ## Radiant Sun & Heliocentric Lighting (`SunRenderer.js`)

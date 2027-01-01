@@ -127,7 +127,7 @@ function createStarfield(count = 4200, radius = 48000) {
 }
 
 /**
- * Shared crisp radial beacon + ring texture for distant planets/moons in God's Eye View.
+ * Shared crisp radial beacon + ring texture for distant planets/moons in System View.
  * Automatically fades out as the real planetary sphere grows large on screen.
  */
 let _beaconTexture = null;
@@ -197,7 +197,7 @@ export class SpaceScene {
   constructor() {
     this.scene = new THREE.Scene();
 
-    // Wide far plane (90,000 units = 90M km) encompasses full Solar System & God's Eye View
+    // Wide far plane (90,000 units = 90M km) encompasses full Solar System & System View
     this.camera = new THREE.PerspectiveCamera(48, 1, 0.1, 90000);
     this.camera.position.set(0, 0, 0);
 
@@ -346,7 +346,7 @@ export class SpaceScene {
         group.add(atmosphere);
       }
 
-      // Constant screen-size celestial beacon that fades in smoothly at God's Eye distances
+      // Constant screen-size celestial beacon that fades in smoothly at System View distances
       const beaconScale = body.type === 'moon' ? 0.017 : 0.025;
       const beacon = createBeaconSprite(body.swatch, beaconScale);
       group.add(beacon);
@@ -580,7 +580,7 @@ export class SpaceScene {
   }
 
   /**
-   * Project all bodies to 2D viewport pixel coordinates for God's Eye floating labels.
+   * Project all bodies to 2D viewport pixel coordinates for System View floating labels.
    *
    * @param {number} width
    * @param {number} height
@@ -609,7 +609,7 @@ export class SpaceScene {
 
   /**
    * Raycast against distant (visible) body spheres, falling back to a generous screen-space
-   * beacon hit check so tiny worlds in God's Eye View are effortless to click.
+   * beacon hit check so tiny worlds in System View are effortless to click.
    *
    * @param {THREE.Vector2} ndc
    * @param {string | null} activeBodyId
@@ -630,7 +630,7 @@ export class SpaceScene {
       return hits[0].object.userData.bodyId || null;
     }
 
-    // Screen-space beacon fallback for distant bodies (essential in God's Eye View)
+    // Screen-space beacon fallback for distant bodies (essential in System View)
     let bestId = null;
     let bestDistSq = 0.048 * 0.048;
     for (const [id, entry] of this.proxies) {

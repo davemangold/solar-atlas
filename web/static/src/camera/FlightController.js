@@ -18,8 +18,8 @@ import {
   wrapLonDeg,
 } from '../math/float64.js';
 
-const GODS_EYE_ANCHOR = {
-  id: 'gods-eye',
+const SYSTEM_ANCHOR = {
+  id: 'system',
   type: 'overview',
   radius: 0,
   position64: { x: 0, y: 0, z: 0 },
@@ -34,7 +34,7 @@ const _tmpInvQuat = new THREE.Quaternion();
 /**
  * Compute exact camera world position (Float64) and orientation (Quaternion)
  * from local orbit parameters (lat, inertialLon, range, tilt, heading) around
- * an anchor body or the heliocentric God's Eye origin.
+ * an anchor body or the heliocentric System origin.
  *
  * Uses the body's inertial axial tilt quaternion (`anchor.tiltQuat`) so the camera
  * orbits cleanly around true tilted geographic poles while the planet spins beneath it.
@@ -136,7 +136,7 @@ function lookAtQuat64(eye64, target64, upVec3) {
 }
 
 /**
- * Unified Planetary Orbit, God's Eye Overview, and Moving-Target Interplanetary Flight Controller.
+ * Unified Planetary Orbit, System Overview, and Moving-Target Interplanetary Flight Controller.
  */
 export class FlightController {
   /**
@@ -144,22 +144,22 @@ export class FlightController {
    * @param {{
    *   getActiveBody: () => import('../config/bodies.js').BodyConfig,
    *   getBodyById: (id: string) => import('../config/bodies.js').BodyConfig | undefined,
-   *   getGodsEyeConfig: () => any,
+   *   getSystemViewConfig: () => any,
    *   sampleTerrainElevation: (latRad: number, lonRad: number) => number,
    *   pickDistantBody: (ndc: THREE.Vector2) => string | null,
    *   pickLocalSurface: (ndc: THREE.Vector2) => { latRad: number, lonRad: number } | null,
    *   onPrewarmBody: (bodyId: string) => void,
    *   onSwitchActiveBody: (bodyId: string) => void,
-   *   onViewModeChange: (mode: 'body' | 'gods-eye') => void,
+   *   onViewModeChange: (mode: 'body' | 'system') => void,
    * }} hooks
    */
   constructor(domElement, hooks) {
     this.domElement = domElement;
     this.hooks = hooks;
 
-    /** @type {'orbit' | 'gods-eye' | 'flight'} */
+    /** @type {'orbit' | 'system' | 'flight'} */
     this.mode = 'orbit';
-    /** @type {'body' | 'gods-eye'} */
+    /** @type {'body' | 'system'} */
     this.viewMode = 'body';
 
     // Orbit target parameters (smoothly damped toward `desired*`)
@@ -201,19 +201,19 @@ export class FlightController {
   }
 
   _getCurrentAnchor() {
-    return this.viewMode === 'gods-eye' ? GODS_EYE_ANCHOR : this.hooks.getActiveBody();
+    return this.viewMode === 'system' ? SYSTEM_ANCHOR : this.hooks.getActiveBody();
   }
 
   _getMinAltitude(anchor) {
-    if (anchor.id === 'gods-eye') {
-      return this.hooks.getGodsEyeConfig().minAltitude;
+    if (anchor.id === 'system') {
+      return this.hooks.getSystemViewConfig().minAltitude;
     }
     return anchor.minAltitude ?? Math.max(2200, anchor.radius * 0.0005);
   }
 
   _getMaxAltitude(anchor) {
-    if (anchor.id === 'gods-eye') {
-      return this.hooks.getGodsEyeConfig().maxAltitude;
+    if (anchor.id === 'system') {
+      return this.hooks.getSystemViewConfig().maxAltitude;
     }
     return 3_200_000_000;
   }
@@ -251,13 +251,13 @@ export class FlightController {
         this._cancelFlightToCurrentPose();
       }
 
-      if (this.mode !== 'orbit' && this.mode !== 'gods-eye') return;
+      if (this.mode !== 'orbit' && this.mode !== 'system') return;
 
       if (this._dragMode === 'tilt') {
         this.desiredHeadingRad -= dx * 0.0055;
         this.desiredTiltRad = clamp(this.desiredTiltRad - dy * 0.005, 0, 74 * DEG2RAD);
-      } else if (this.mode === 'gods-eye') {
-        // Smooth full-system spherical orbit around the Sun in God's Eye View
+      } else if (this.mode === 'system') {
+        // Smooth full-system spherical orbit around the Sun in System View
         const cosH = Math.cos(this.headingRad);
         const sinH = Math.sin(this.headingRad);
         const dEast = -dx * cosH - dy * sinH;
@@ -336,7 +336,7 @@ export class FlightController {
         this.flyToBody(distant);
         return;
       }
-      if (this.viewMode === 'gods-eye') return;
+      if (this.viewMode === 'system') return;
 
       const surface = this.hooks.pickLocalSurface(ndc);
       if (surface) {
@@ -363,7 +363,7 @@ export class FlightController {
   }
 
   /**
-   * Release an interrupted flight cleanly into either God's Eye or local orbit mode.
+   * Release an interrupted flight cleanly into either System or local orbit mode.
    */
   _cancelFlightToCurrentPose() {
     const anchor = this._getCurrentAnchor();
@@ -382,7 +382,7 @@ export class FlightController {
       this._getMinAltitude(anchor),
       this._getMaxAltitude(anchor)
     );
-    this.tiltRad = this.viewMode === 'gods-eye' ? 0 : 12 * DEG2RAD;
+    this.tiltRad = this.viewMode === 'system' ? 0 : 12 * DEG2RAD;
     this.headingRad = 0;
 
     this.desiredLatRad = this.latRad;
@@ -392,7 +392,7 @@ export class FlightController {
     this.desiredHeadingRad = this.headingRad;
 
     this.flight = null;
-    this.mode = this.viewMode === 'gods-eye' ? 'gods-eye' : 'orbit';
+    this.mode = this.viewMode === 'system' ? 'system' : 'orbit';
   }
 
   /**
@@ -463,16 +463,16 @@ export class FlightController {
   }
 
   /**
-   * Fly seamlessly to the heliocentric God's Eye overview (or a chosen vantage angle).
+   * Fly seamlessly to the heliocentric System overview (or a chosen vantage angle).
    *
    * @param {{ lat: number, lon: number, altitude: number, tiltDeg?: number, headingDeg?: number }} [vantage]
    */
-  flyToGodsEye(vantage) {
-    const cfg = this.hooks.getGodsEyeConfig();
+  flyToSystem(vantage) {
+    const cfg = this.hooks.getSystemViewConfig();
     const v = vantage || cfg.defaultView;
     this._startFlight({
-      destMode: 'gods-eye',
-      destAnchor: GODS_EYE_ANCHOR,
+      destMode: 'system',
+      destAnchor: SYSTEM_ANCHOR,
       destLatRad: v.lat * DEG2RAD,
       destInertialLonRad: v.lon * DEG2RAD,
       destBodyLonRad: null,
@@ -509,18 +509,18 @@ export class FlightController {
       this.viewMode === 'body' &&
       spec.destMode === 'body' &&
       startAnchor.id === destAnchor.id;
-    const isGodsEyeHop = this.viewMode === 'gods-eye' && spec.destMode === 'gods-eye';
-    const isInterplanetary = !isSameBody && !isGodsEyeHop;
+    const isSystemHop = this.viewMode === 'system' && spec.destMode === 'system';
+    const isInterplanetary = !isSameBody && !isSystemHop;
 
     // Immediately pre-warm destination planet root tiles in the background
     if (spec.destMode === 'body' && !isSameBody) {
       this.hooks.onPrewarmBody(destAnchor.id);
     }
 
-    // Switch immediately into God's Eye mode when departing a planet so Pass 1 shows full system cleanly
-    if (spec.destMode === 'gods-eye' && this.viewMode !== 'gods-eye') {
-      this.viewMode = 'gods-eye';
-      this.hooks.onViewModeChange('gods-eye');
+    // Switch immediately into System mode when departing a planet so Pass 1 shows full system cleanly
+    if (spec.destMode === 'system' && this.viewMode !== 'system') {
+      this.viewMode = 'system';
+      this.hooks.onViewModeChange('system');
     }
 
     const startPos64 = { ...this.cameraWorldPos64 };
@@ -583,8 +583,8 @@ export class FlightController {
       }
 
       duration = clamp(2.4 + Math.log10(Math.max(1, chord / 12_000_000)) * 1.2, 2.5, 4.8);
-    } else if (isGodsEyeHop) {
-      // Smooth spherical swing between God's Eye vantages
+    } else if (isSystemHop) {
+      // Smooth spherical swing between System overview vantages
       const startDir = normalize64(startPos64);
       const endDir = normalize64(initialEndPos64);
       const peakR = Math.max(len64(startPos64), len64(initialEndPos64), 1_600_000_000);
@@ -617,7 +617,7 @@ export class FlightController {
 
     this.flight = {
       isInterplanetary,
-      isGodsEyeHop,
+      isSystemHop,
       destMode: spec.destMode,
       startAnchor,
       destAnchor,
@@ -636,7 +636,7 @@ export class FlightController {
       trackSpin: spec.trackSpin,
       elapsed: 0,
       duration,
-      swappedOrigin: isSameBody || spec.destMode === 'gods-eye',
+      swappedOrigin: isSameBody || spec.destMode === 'system',
     };
     this.mode = 'flight';
   }
@@ -695,10 +695,10 @@ export class FlightController {
       const q = f.startQuat.clone().slerp(cruiseQuat, departBlend);
       q.slerp(liveDestPose.quaternion, arriveBlend);
       this.cameraQuat.copy(q);
-    } else if (f.isGodsEyeHop) {
+    } else if (f.isSystemHop) {
       const lookQuat = lookAtQuat64(
         this.cameraWorldPos64,
-        GODS_EYE_ANCHOR.position64,
+        SYSTEM_ANCHOR.position64,
         new THREE.Vector3(0, 1, 0)
       );
       const arriveBlend = smootherstep(clamp((rawT - 0.55) / 0.45, 0, 1));
@@ -724,7 +724,7 @@ export class FlightController {
       this.cameraWorldPos64 = liveDestPose.worldPos64;
       this.cameraQuat.copy(liveDestPose.quaternion);
       this.flight = null;
-      this.mode = f.destMode === 'gods-eye' ? 'gods-eye' : 'orbit';
+      this.mode = f.destMode === 'system' ? 'system' : 'orbit';
     }
   }
 
@@ -742,9 +742,9 @@ export class FlightController {
     this.tiltRad += (this.desiredTiltRad - this.tiltRad) * damp;
     this.headingRad += (this.desiredHeadingRad - this.headingRad) * damp;
 
-    if (this.viewMode === 'gods-eye') {
+    if (this.viewMode === 'system') {
       const pose = computeOrbitPose(
-        GODS_EYE_ANCHOR,
+        SYSTEM_ANCHOR,
         this.latRad,
         this.lonRad,
         this.range,
@@ -798,9 +798,9 @@ export class FlightController {
     this.cameraQuat.copy(pose.quaternion);
   }
 
-  /** Return live geodetic readout (in body-fixed coords for worlds, or ecliptic coords for God's Eye). */
+  /** Return live geodetic readout (in body-fixed coords for worlds, or ecliptic coords for System view). */
   getTelemetrySnapshot() {
-    if (this.viewMode === 'gods-eye') {
+    if (this.viewMode === 'system') {
       const geo = cartesianToGeodetic(this.cameraWorldPos64);
       return {
         latDeg: geo.latRad * RAD2DEG,

@@ -36,11 +36,11 @@ export const SOLAR_SYSTEM_SLOTS = {
 };
 
 /**
- * Preset heliocentric God's Eye overview configuration and quick-jump vantage angles.
+ * Preset heliocentric System overview configuration and quick-jump vantage angles.
  */
-export const GODS_EYE_VIEW = {
-  id: 'gods-eye',
-  name: "God's Eye",
+export const SYSTEM_VIEW = {
+  id: 'system',
+  name: 'System',
   swatch: '#8be0ff',
   minAltitude: 320_000_000,
   maxAltitude: 12_000_000_000,

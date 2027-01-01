@@ -44,7 +44,7 @@ body {
   cursor: pointer;
 }
 
-/* Floating projected body labels in God's Eye View */
+/* Floating projected body labels in System View */
 .space-labels {
   position: fixed;
   inset: 0;

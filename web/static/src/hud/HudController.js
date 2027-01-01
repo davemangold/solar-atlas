@@ -86,6 +86,35 @@ export class HudController {
   _buildPresetButtons() {
     this.planetBar.innerHTML = '';
 
+    // System overview preset placed to the left of Sun
+    const systemView = this.engine.getSystemViewConfig();
+    const sysBtn = document.createElement('button');
+    sysBtn.type = 'button';
+    sysBtn.className = 'pill-btn';
+    sysBtn.dataset.bodyId = systemView.id;
+    sysBtn.dataset.bodyType = 'overview';
+    sysBtn.title = 'Solar System overview (0 or G)';
+
+    const sysSwatch = document.createElement('span');
+    sysSwatch.className = 'pill-swatch';
+
+    const sysLabel = document.createElement('span');
+    sysLabel.textContent = systemView.name;
+
+    sysBtn.appendChild(sysSwatch);
+    sysBtn.appendChild(sysLabel);
+    sysBtn.addEventListener('click', () => {
+      this.engine.flyToSystem();
+    });
+
+    this.planetBar.appendChild(sysBtn);
+    this.presetButtons.set(systemView.id, sysBtn);
+
+    const sep = document.createElement('span');
+    sep.className = 'pill-sep';
+    sep.setAttribute('aria-hidden', 'true');
+    this.planetBar.appendChild(sep);
+
     for (const body of this.engine.getBodies()) {
       const btn = document.createElement('button');
       btn.type = 'button';
@@ -109,35 +138,6 @@ export class HudController {
       this.planetBar.appendChild(btn);
       this.presetButtons.set(body.id, btn);
     }
-
-    // Visual divider + God's Eye View preset
-    const sep = document.createElement('span');
-    sep.className = 'pill-sep';
-    sep.setAttribute('aria-hidden', 'true');
-    this.planetBar.appendChild(sep);
-
-    const godsEye = this.engine.getGodsEyeConfig();
-    const geBtn = document.createElement('button');
-    geBtn.type = 'button';
-    geBtn.className = 'pill-btn';
-    geBtn.dataset.bodyId = godsEye.id;
-    geBtn.dataset.bodyType = 'overview';
-    geBtn.title = "Heliocentric Solar System overview (G)";
-
-    const geSwatch = document.createElement('span');
-    geSwatch.className = 'pill-swatch';
-
-    const geLabel = document.createElement('span');
-    geLabel.textContent = godsEye.name;
-
-    geBtn.appendChild(geSwatch);
-    geBtn.appendChild(geLabel);
-    geBtn.addEventListener('click', () => {
-      this.engine.flyToGodsEye();
-    });
-
-    this.planetBar.appendChild(geBtn);
-    this.presetButtons.set(godsEye.id, geBtn);
   }
 
   _buildSpaceLabels() {
@@ -205,14 +205,14 @@ export class HudController {
   }
 
   _syncViewUI(viewMode, bodyId) {
-    const isGodsEye = viewMode === 'gods-eye';
-    const activePresetId = isGodsEye ? this.engine.getGodsEyeConfig().id : bodyId;
+    const isSystemView = viewMode === 'system';
+    const activePresetId = isSystemView ? this.engine.getSystemViewConfig().id : bodyId;
 
     for (const [id, btn] of this.presetButtons) {
       btn.classList.toggle('active', id === activePresetId);
     }
 
-    if (isGodsEye) {
+    if (isSystemView) {
       if (this.exaggerationGroup) this.exaggerationGroup.classList.add('disabled');
       this.exaggerationSlider.disabled = true;
       if (this.layerGroup) this.layerGroup.classList.add('disabled');
@@ -221,13 +221,13 @@ export class HudController {
       this.layerSelect.innerHTML = '<option>Solar System Overview</option>';
 
       this.landmarkBar.innerHTML = '';
-      for (const v of this.engine.getGodsEyeConfig().vantages) {
+      for (const v of this.engine.getSystemViewConfig().vantages) {
         const btn = document.createElement('button');
         btn.type = 'button';
         btn.className = 'landmark-btn';
         btn.textContent = v.name;
         btn.addEventListener('click', () => {
-          this.engine.flyToGodsEye(v);
+          this.engine.flyToSystem(v);
         });
         this.landmarkBar.appendChild(btn);
       }
@@ -343,7 +343,7 @@ export class HudController {
       this.engine.setSimSpeed(1.0);
     });
 
-    // Keyboard shortcuts: 1-N bodies, G/0 God's Eye, Space Play/Pause, [/] speed, R reset
+    // Keyboard shortcuts: 0/S/G System, 1-N bodies, Space Play/Pause, [/] speed, R reset
     window.addEventListener('keydown', (e) => {
       if (e.target instanceof HTMLInputElement || e.target instanceof HTMLSelectElement) return;
 
@@ -355,8 +355,8 @@ export class HudController {
         this.engine.togglePlay();
         return;
       }
-      if (e.key === 'g' || e.key === 'G' || e.key === '0') {
-        this.engine.flyToGodsEye();
+      if (e.key === '0' || e.key === 's' || e.key === 'S' || e.key === 'g' || e.key === 'G') {
+        this.engine.flyToSystem();
         return;
       }
       if (e.key === '[') {
@@ -373,8 +373,8 @@ export class HudController {
       if (!Number.isNaN(idx) && idx >= 0 && idx < bodies.length) {
         this.engine.flyToBody(bodies[idx].id);
       } else if (e.key === 'r' || e.key === 'R') {
-        if (this.engine.getViewMode() === 'gods-eye') {
-          this.engine.flyToGodsEye();
+        if (this.engine.getViewMode() === 'system') {
+          this.engine.flyToSystem();
         } else {
           this.engine.flyToBody(this.engine.getActiveBody().id);
         }
@@ -389,7 +389,7 @@ export class HudController {
     const lonHem = tel.lonDeg >= 0 ? 'E' : 'W';
     this.telCoords.textContent = `${Math.abs(tel.latDeg).toFixed(2)}°${latHem}, ${Math.abs(tel.lonDeg).toFixed(2)}°${lonHem}`;
 
-    const distLabel = tel.viewMode === 'gods-eye' ? 'DIST' : 'ALT';
+    const distLabel = tel.viewMode === 'system' ? 'DIST' : 'ALT';
     if (tel.altitudeMeters >= 1_000_000_000) {
       this.telAlt.textContent = `${distLabel} ${(tel.altitudeMeters / 1_000_000_000).toFixed(2)}M km`;
     } else if (tel.altitudeMeters >= 100_000) {
@@ -400,7 +400,7 @@ export class HudController {
       this.telAlt.textContent = `${distLabel} ${Math.round(tel.altitudeMeters).toLocaleString()} m`;
     }
 
-    if (tel.viewMode === 'gods-eye') {
+    if (tel.viewMode === 'system') {
       this.telTiles.textContent = tel.simPlaying ? 'ORBITING LIVE' : 'SYSTEM OVERVIEW';
     } else if (tel.bodyType === 'star') {
       this.telTiles.textContent = tel.localReady ? 'SOLAR PLASMA' : 'SOLAR PROXY';

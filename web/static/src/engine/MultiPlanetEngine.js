@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { BODIES, BODY_MAP, GODS_EYE_VIEW } from '../config/bodies.js';
+import { BODIES, BODY_MAP, SYSTEM_VIEW } from '../config/bodies.js';
 import { clamp, normalize64, sub64 } from '../math/float64.js';
 import {
   BASE_ORBIT_DAYS_PER_SEC,
@@ -22,7 +22,7 @@ const ORIGIN_64 = { x: 0, y: 0, z: 0 };
  *    Keplerian elements and sidereal periods (accelerated 1x baseline: 10s Earth rotation,
  *    3600s Earth orbit, scalable from 0.01x to 100x).
  *  - Pass 1 (SpaceScene): floating-origin starfield, radiant Sun, true 3D orbital paths,
- *    heliocentric PointLight, distant proxies + locator beacons, and God's Eye overview.
+ *    heliocentric PointLight, distant proxies + locator beacons, and System overview.
  *  - Clear depth buffer
  *  - Pass 2 (LocalScene): high-res quadtree terrain (planets/moons) or full-detail procedural
  *    photosphere + volumetric corona + prominences (Sun) centered at (0,0,0).
@@ -47,8 +47,8 @@ export class MultiPlanetEngine {
     this.simOrbitDays = 0.0;
     this.simSpinDays = 0.0;
 
-    // Active view mode: 'body' (anchored to activeBodyId) or 'gods-eye' (heliocentric overview)
-    /** @type {'body' | 'gods-eye'} */
+    // Active view mode: 'body' (anchored to activeBodyId) or 'system' (heliocentric overview)
+    /** @type {'body' | 'system'} */
     this.viewMode = 'body';
 
     // WebGLRenderer configured for explicit two-pass depth-cleared rendering
@@ -104,16 +104,16 @@ export class MultiPlanetEngine {
     this.flightController = new FlightController(this.renderer.domElement, {
       getActiveBody: () => this.getActiveBody(),
       getBodyById: (id) => BODY_MAP[id],
-      getGodsEyeConfig: () => GODS_EYE_VIEW,
+      getSystemViewConfig: () => SYSTEM_VIEW,
       sampleTerrainElevation: (latRad, lonRad) =>
         this.getActiveGlobe().sampleDisplacedElevation(latRad, lonRad),
       pickDistantBody: (ndc) =>
         this.spaceScene.pickDistantBody(
           ndc,
-          this.viewMode === 'gods-eye' ? null : this.activeBodyId
+          this.viewMode === 'system' ? null : this.activeBodyId
         ),
       pickLocalSurface: (ndc) =>
-        this.viewMode === 'gods-eye' ? null : this._pickLocalSphere(ndc),
+        this.viewMode === 'system' ? null : this._pickLocalSphere(ndc),
       onPrewarmBody: (bodyId) => this.prewarmBody(bodyId),
       onSwitchActiveBody: (bodyId) => this.setActiveBody(bodyId),
       onViewModeChange: (mode) => this._setViewMode(mode),
@@ -124,7 +124,7 @@ export class MultiPlanetEngine {
     this._telemetryListeners = new Set();
     /** @type {Set<(bodyId: string) => void>} */
     this._bodyChangeListeners = new Set();
-    /** @type {Set<(mode: 'body' | 'gods-eye', bodyId: string) => void>} */
+    /** @type {Set<(mode: 'body' | 'system', bodyId: string) => void>} */
     this._viewChangeListeners = new Set();
     /** @type {Set<(state: { playing: boolean, speed: number, orbitDays: number, spinDays: number }) => void>} */
     this._simStateListeners = new Set();
@@ -164,8 +164,8 @@ export class MultiPlanetEngine {
     return BODIES;
   }
 
-  getGodsEyeConfig() {
-    return GODS_EYE_VIEW;
+  getSystemViewConfig() {
+    return SYSTEM_VIEW;
   }
 
   getViewMode() {
@@ -216,10 +216,10 @@ export class MultiPlanetEngine {
   }
 
   _setViewMode(mode) {
-    if (mode !== 'body' && mode !== 'gods-eye') return;
+    if (mode !== 'body' && mode !== 'system') return;
     if (this.viewMode === mode) return;
     this.viewMode = mode;
-    if (mode === 'gods-eye') {
+    if (mode === 'system') {
       this.tileCache.dropQueuedExcept('__none__');
     }
     for (const cb of this._viewChangeListeners) {
@@ -280,9 +280,9 @@ export class MultiPlanetEngine {
     this.flightController.flyToSurface(bodyId, landmark);
   }
 
-  /** Fly seamlessly to the heliocentric God's Eye overview (or a specific vantage angle). */
-  flyToGodsEye(vantage = GODS_EYE_VIEW.defaultView) {
-    this.flightController.flyToGodsEye(vantage);
+  /** Fly seamlessly to the heliocentric System overview (or a specific vantage angle). */
+  flyToSystem(vantage = SYSTEM_VIEW.defaultView) {
+    this.flightController.flyToSystem(vantage);
   }
 
   /** Adjust terrain elevation relief exaggeration across all planetary bodies live. */
@@ -343,7 +343,7 @@ export class MultiPlanetEngine {
     return () => this._bodyChangeListeners.delete(callback);
   }
 
-  /** Subscribe to view mode or active body changes (including God's Eye transitions). */
+  /** Subscribe to view mode or active body changes (including System view transitions). */
   onViewChange(callback) {
     this._viewChangeListeners.add(callback);
     return () => this._viewChangeListeners.delete(callback);
@@ -355,7 +355,7 @@ export class MultiPlanetEngine {
     return () => this._simStateListeners.delete(callback);
   }
 
-  /** Subscribe to per-frame projected body coordinates (used for smooth 60fps God's Eye labels). */
+  /** Subscribe to per-frame projected body coordinates (used for smooth 60fps System view labels). */
   onProjectedBodies(callback) {
     this._labelListeners.add(callback);
     return () => this._labelListeners.delete(callback);
@@ -434,7 +434,7 @@ export class MultiPlanetEngine {
 
     const activeBody = this.getActiveBody();
     const activeGlobe = this.getActiveGlobe();
-    const isGodsEye = this.viewMode === 'gods-eye';
+    const isSystemView = this.viewMode === 'system';
     const camWorld64 = this.flightController.cameraWorldPos64;
     const camQuat = this.flightController.cameraQuat;
 
@@ -442,9 +442,9 @@ export class MultiPlanetEngine {
     const viewportHeight = this.renderer.domElement.clientHeight || window.innerHeight;
     const aspect = viewportWidth / Math.max(1, viewportHeight);
 
-    // 3. Evaluate Pass 2 local body scene (disabled while in God's Eye overview)
+    // 3. Evaluate Pass 2 local body scene (disabled while in System overview)
     let localReadyToShow = false;
-    if (!isGodsEye) {
+    if (!isSystemView) {
       const localCamPos64 = sub64(camWorld64, activeBody.position64);
       const camDist = Math.hypot(localCamPos64.x, localCamPos64.y, localCamPos64.z);
       const altitude = Math.max(100, camDist - activeBody.radius);
@@ -476,7 +476,7 @@ export class MultiPlanetEngine {
       camWorld64,
       camQuat,
       aspect,
-      isGodsEye ? null : this.activeBodyId,
+      isSystemView ? null : this.activeBodyId,
       localReadyToShow,
       this.elapsedSec
     );
@@ -490,9 +490,9 @@ export class MultiPlanetEngine {
       this.renderer.render(this.localScene, this.localCamera);
     }
 
-    // 6. Push smooth 60fps projected body screen positions for God's Eye labels
+    // 6. Push smooth 60fps projected body screen positions for System view labels
     if (this._labelListeners.size > 0) {
-      const labels = isGodsEye
+      const labels = isSystemView
         ? this.spaceScene.projectBodies(viewportWidth, viewportHeight)
         : [];
       for (const cb of this._labelListeners) {
@@ -506,9 +506,9 @@ export class MultiPlanetEngine {
       const snap = this.flightController.getTelemetrySnapshot();
       const payload = {
         viewMode: this.viewMode,
-        bodyId: isGodsEye ? GODS_EYE_VIEW.id : activeBody.id,
-        bodyType: isGodsEye ? 'overview' : activeBody.type,
-        bodyName: isGodsEye ? GODS_EYE_VIEW.name : activeBody.name,
+        bodyId: isSystemView ? SYSTEM_VIEW.id : activeBody.id,
+        bodyType: isSystemView ? 'overview' : activeBody.type,
+        bodyName: isSystemView ? SYSTEM_VIEW.name : activeBody.name,
         latDeg: snap.latDeg,
         lonDeg: snap.lonDeg,
         altitudeMeters: snap.altitudeMeters,
