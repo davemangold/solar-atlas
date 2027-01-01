@@ -1,6 +1,11 @@
 import * as THREE from 'three';
-import { BODIES, BODY_MAP } from '../config/bodies.js';
-import { normalize64, sub64 } from '../math/float64.js';
+import { BODIES, BODY_MAP, GODS_EYE_VIEW } from '../config/bodies.js';
+import { clamp, normalize64, sub64 } from '../math/float64.js';
+import {
+  BASE_ORBIT_DAYS_PER_SEC,
+  BASE_SPIN_DAYS_PER_SEC,
+  updateSystemState,
+} from '../math/orbits.js';
 import { SpaceScene } from './SpaceScene.js';
 import { SunGlobe } from './SunRenderer.js';
 import { TileCache } from '../terrain/TileCache.js';
@@ -13,14 +18,14 @@ const ORIGIN_64 = { x: 0, y: 0, z: 0 };
  * Decoupled Multi-Planetary 3D Solar System Engine.
  *
  * Architecture:
- *  - Heliocentric Float64 coordinates derived from real J2000 Keplerian orbital elements
- *    with compressed interplanetary semi-major axes and true planetary/lunar radii
+ *  - Heliocentric Float64 coordinates & realistic axial orientations derived from J2000
+ *    Keplerian elements and sidereal periods (accelerated 1x baseline: 10s Earth rotation,
+ *    3600s Earth orbit, scalable from 0.01x to 100x).
  *  - Pass 1 (SpaceScene): floating-origin starfield, radiant Sun, true 3D orbital paths,
- *    heliocentric PointLight, and lightweight distant planet/moon proxies
+ *    heliocentric PointLight, distant proxies + locator beacons, and God's Eye overview.
  *  - Clear depth buffer
  *  - Pass 2 (LocalScene): high-res quadtree terrain (planets/moons) or full-detail procedural
- *    photosphere + volumetric corona + prominences (Sun) centered at (0,0,0)
- *  - Zero-pop-in readiness gate: active body's Pass 1 proxy stays visible until Pass 2 is ready
+ *    photosphere + volumetric corona + prominences (Sun) centered at (0,0,0).
  */
 export class MultiPlanetEngine {
   /**
@@ -35,6 +40,16 @@ export class MultiPlanetEngine {
     this._fpsAccum = 0;
     this._fpsFrames = 0;
     this.fps = 60;
+
+    // Live solar-system physics simulation clock
+    this.simPlaying = false;
+    this.simSpeed = 1.0; // Range: 0.01x (100x slower) .. 100x (100x faster)
+    this.simOrbitDays = 0.0;
+    this.simSpinDays = 0.0;
+
+    // Active view mode: 'body' (anchored to activeBodyId) or 'gods-eye' (heliocentric overview)
+    /** @type {'body' | 'gods-eye'} */
+    this.viewMode = 'body';
 
     // WebGLRenderer configured for explicit two-pass depth-cleared rendering
     this.renderer = new THREE.WebGLRenderer({
@@ -66,8 +81,9 @@ export class MultiPlanetEngine {
     this.localSun = new THREE.DirectionalLight('#fff8ee', 1.9);
     this.localScene.add(this.localSun);
 
-    // Shared tile fetch queue + per-body renderer instances (SunGlobe for stars, QuadtreeGlobe for worlds)
+    // Shared tile fetch queue + per-body renderer instances
     this._tmpSunDir = new THREE.Vector3(0, 1, 0);
+    this._tmpInvQuat = new THREE.Quaternion();
     this.tileCache = new TileCache(20, 260);
     /** @type {Map<string, QuadtreeGlobe | SunGlobe>} */
     this.globes = new Map();
@@ -88,19 +104,32 @@ export class MultiPlanetEngine {
     this.flightController = new FlightController(this.renderer.domElement, {
       getActiveBody: () => this.getActiveBody(),
       getBodyById: (id) => BODY_MAP[id],
+      getGodsEyeConfig: () => GODS_EYE_VIEW,
       sampleTerrainElevation: (latRad, lonRad) =>
         this.getActiveGlobe().sampleDisplacedElevation(latRad, lonRad),
-      pickDistantBody: (ndc) => this.spaceScene.pickDistantBody(ndc, this.activeBodyId),
-      pickLocalSurface: (ndc) => this._pickLocalSphere(ndc),
+      pickDistantBody: (ndc) =>
+        this.spaceScene.pickDistantBody(
+          ndc,
+          this.viewMode === 'gods-eye' ? null : this.activeBodyId
+        ),
+      pickLocalSurface: (ndc) =>
+        this.viewMode === 'gods-eye' ? null : this._pickLocalSphere(ndc),
       onPrewarmBody: (bodyId) => this.prewarmBody(bodyId),
       onSwitchActiveBody: (bodyId) => this.setActiveBody(bodyId),
+      onViewModeChange: (mode) => this._setViewMode(mode),
     });
 
-    // Decoupled HUD listeners (throttled telemetry + instant body-change events)
+    // Decoupled HUD listeners
     /** @type {Set<(telemetry: any) => void>} */
     this._telemetryListeners = new Set();
     /** @type {Set<(bodyId: string) => void>} */
     this._bodyChangeListeners = new Set();
+    /** @type {Set<(mode: 'body' | 'gods-eye', bodyId: string) => void>} */
+    this._viewChangeListeners = new Set();
+    /** @type {Set<(state: { playing: boolean, speed: number, orbitDays: number, spinDays: number }) => void>} */
+    this._simStateListeners = new Set();
+    /** @type {Set<(labels: any[]) => void>} */
+    this._labelListeners = new Set();
     this._lastTelemetryPush = 0;
 
     this._onResize = () => this.resize();
@@ -135,12 +164,67 @@ export class MultiPlanetEngine {
     return BODIES;
   }
 
+  getGodsEyeConfig() {
+    return GODS_EYE_VIEW;
+  }
+
+  getViewMode() {
+    return this.viewMode;
+  }
+
   getActiveBody() {
     return BODY_MAP[this.activeBodyId];
   }
 
   getActiveGlobe() {
     return this.globes.get(this.activeBodyId);
+  }
+
+  getSimState() {
+    return {
+      playing: this.simPlaying,
+      speed: this.simSpeed,
+      orbitDays: this.simOrbitDays,
+      spinDays: this.simSpinDays,
+    };
+  }
+
+  setPlaying(playing) {
+    const next = Boolean(playing);
+    if (next === this.simPlaying) return;
+    this.simPlaying = next;
+    this._emitSimState();
+  }
+
+  togglePlay() {
+    this.setPlaying(!this.simPlaying);
+    return this.simPlaying;
+  }
+
+  /** Set simulation speed multiplier in [0.01, 100] (100x slower .. 100x faster than 1x baseline). */
+  setSimSpeed(speed) {
+    const next = clamp(Number(speed) || 1.0, 0.01, 100);
+    this.simSpeed = next;
+    this._emitSimState();
+  }
+
+  _emitSimState() {
+    const state = this.getSimState();
+    for (const cb of this._simStateListeners) {
+      cb(state);
+    }
+  }
+
+  _setViewMode(mode) {
+    if (mode !== 'body' && mode !== 'gods-eye') return;
+    if (this.viewMode === mode) return;
+    this.viewMode = mode;
+    if (mode === 'gods-eye') {
+      this.tileCache.dropQueuedExcept('__none__');
+    }
+    for (const cb of this._viewChangeListeners) {
+      cb(this.viewMode, this.activeBodyId);
+    }
   }
 
   /** Pre-warm root tiles for a destination body before switching active origin. */
@@ -151,14 +235,23 @@ export class MultiPlanetEngine {
 
   /**
    * Atomically swap the active floating-origin body attached to Pass 2 (`localScene`).
-   * Camera world coordinates stay in Float64 so the swap is 100% invisible.
    */
   setActiveBody(bodyId) {
-    if (!BODY_MAP[bodyId] || bodyId === this.activeBodyId) return;
-    this.tileCache.dropQueuedExcept(bodyId);
-    this._attachActiveGlobe(bodyId);
-    for (const cb of this._bodyChangeListeners) {
-      cb(bodyId);
+    if (!BODY_MAP[bodyId]) return;
+    const bodyChanged = bodyId !== this.activeBodyId;
+    const modeChanged = this.viewMode !== 'body';
+    if (!bodyChanged && !modeChanged) return;
+
+    this.viewMode = 'body';
+    if (bodyChanged) {
+      this.tileCache.dropQueuedExcept(bodyId);
+      this._attachActiveGlobe(bodyId);
+      for (const cb of this._bodyChangeListeners) {
+        cb(bodyId);
+      }
+    }
+    for (const cb of this._viewChangeListeners) {
+      cb(this.viewMode, this.activeBodyId);
     }
   }
 
@@ -185,6 +278,11 @@ export class MultiPlanetEngine {
   /** Fly seamlessly to a specific landmark on any body. */
   flyToLandmark(bodyId, landmark) {
     this.flightController.flyToSurface(bodyId, landmark);
+  }
+
+  /** Fly seamlessly to the heliocentric God's Eye overview (or a specific vantage angle). */
+  flyToGodsEye(vantage = GODS_EYE_VIEW.defaultView) {
+    this.flightController.flyToGodsEye(vantage);
   }
 
   /** Adjust terrain elevation relief exaggeration across all planetary bodies live. */
@@ -245,13 +343,37 @@ export class MultiPlanetEngine {
     return () => this._bodyChangeListeners.delete(callback);
   }
 
-  /** Analytical ray-sphere hit on the active body for double-click zoom. */
+  /** Subscribe to view mode or active body changes (including God's Eye transitions). */
+  onViewChange(callback) {
+    this._viewChangeListeners.add(callback);
+    return () => this._viewChangeListeners.delete(callback);
+  }
+
+  /** Subscribe to play/pause and speed changes. */
+  onSimStateChange(callback) {
+    this._simStateListeners.add(callback);
+    return () => this._simStateListeners.delete(callback);
+  }
+
+  /** Subscribe to per-frame projected body coordinates (used for smooth 60fps God's Eye labels). */
+  onProjectedBodies(callback) {
+    this._labelListeners.add(callback);
+    return () => this._labelListeners.delete(callback);
+  }
+
+  /** Analytical ray-sphere hit on the active body (converted into body-fixed lat/lon). */
   _pickLocalSphere(ndc) {
     const raycaster = new THREE.Raycaster();
     raycaster.setFromCamera(ndc, this.localCamera);
-    const sphere = new THREE.Sphere(new THREE.Vector3(0, 0, 0), this.getActiveBody().radius);
+    const body = this.getActiveBody();
+    const sphere = new THREE.Sphere(new THREE.Vector3(0, 0, 0), body.radius);
     const hit = new THREE.Vector3();
     if (!raycaster.ray.intersectSphere(sphere, hit)) return null;
+
+    if (body.orientationQuat) {
+      this._tmpInvQuat.copy(body.orientationQuat).invert();
+      hit.applyQuaternion(this._tmpInvQuat);
+    }
     const r = hit.length() || 1;
     return {
       latRad: Math.asin(Math.max(-1, Math.min(1, hit.y / r))),
@@ -285,8 +407,9 @@ export class MultiPlanetEngine {
   _tick(now) {
     const dt = (now - this._lastTime) / 1000;
     this._lastTime = now;
+    const safeDt = Math.min(dt, 0.12);
     this.frameCount++;
-    this.elapsedSec += Math.min(dt, 0.12);
+    this.elapsedSec += safeDt;
 
     // Smooth FPS counter
     this._fpsAccum += dt;
@@ -297,56 +420,68 @@ export class MultiPlanetEngine {
       this._fpsFrames = 0;
     }
 
-    // 1. Advance camera & flight controller (may synchronously trigger atomic origin swap)
+    // 1. Advance solar system physics (heliocentric Keplerian orbits + realistic axial spins)
+    if (this.simPlaying) {
+      const scaledDt = safeDt * this.simSpeed;
+      this.simOrbitDays += scaledDt * BASE_ORBIT_DAYS_PER_SEC;
+      this.simSpinDays += scaledDt * BASE_SPIN_DAYS_PER_SEC;
+      updateSystemState(BODIES, this.simOrbitDays, this.simSpinDays);
+      this.spaceScene.refreshOrbitTrails(this.simOrbitDays);
+    }
+
+    // 2. Advance camera & flight controller (tracks moving bodies and atomic origin swaps)
     this.flightController.update(dt);
 
     const activeBody = this.getActiveBody();
     const activeGlobe = this.getActiveGlobe();
+    const isGodsEye = this.viewMode === 'gods-eye';
     const camWorld64 = this.flightController.cameraWorldPos64;
     const camQuat = this.flightController.cameraQuat;
 
-    // 2. Sync Pass 2 local camera in active-body-local coordinates with tight dynamic clip planes
-    const localCamPos64 = sub64(camWorld64, activeBody.position64);
-    const camDist = Math.hypot(localCamPos64.x, localCamPos64.y, localCamPos64.z);
-    const altitude = Math.max(100, camDist - activeBody.radius);
-
-    const near = Math.max(120, Math.min(altitude * 0.08, activeBody.radius * 0.45));
-    const horizonDist = Math.sqrt(
-      Math.max(0, camDist * camDist - activeBody.radius * activeBody.radius)
-    );
-    const far = Math.max(camDist + activeBody.radius * 3.0, horizonDist * 2.5);
-
-    this.localCamera.position.set(localCamPos64.x, localCamPos64.y, localCamPos64.z);
-    this.localCamera.quaternion.copy(camQuat);
-    this.localCamera.near = near;
-    this.localCamera.far = far;
-    this.localCamera.updateProjectionMatrix();
-
-    // Keep physical heliocentric direction synced for Pass 2 lighting
-    this._syncLocalLighting(activeBody);
-
-    // 3. Update active body local renderer inside its Pass 2 radius threshold
+    const viewportWidth = this.renderer.domElement.clientWidth || window.innerWidth;
     const viewportHeight = this.renderer.domElement.clientHeight || window.innerHeight;
-    const localPassFactor = activeBody.localPassRadiusFactor ?? 5.2;
-    const useLocalPass = camDist < activeBody.radius * localPassFactor;
-    if (useLocalPass) {
-      activeGlobe.update(this.localCamera, viewportHeight, this.frameCount, this.elapsedSec);
-    }
-    const localReadyToShow = useLocalPass && activeGlobe.isRootReady();
+    const aspect = viewportWidth / Math.max(1, viewportHeight);
 
-    // 4. Sync Pass 1 floating-origin space scene (hide active proxy ONLY once Pass 2 is ready)
-    const aspect =
-      (this.renderer.domElement.clientWidth || window.innerWidth) / Math.max(1, viewportHeight);
+    // 3. Evaluate Pass 2 local body scene (disabled while in God's Eye overview)
+    let localReadyToShow = false;
+    if (!isGodsEye) {
+      const localCamPos64 = sub64(camWorld64, activeBody.position64);
+      const camDist = Math.hypot(localCamPos64.x, localCamPos64.y, localCamPos64.z);
+      const altitude = Math.max(100, camDist - activeBody.radius);
+
+      const near = Math.max(120, Math.min(altitude * 0.08, activeBody.radius * 0.45));
+      const horizonDist = Math.sqrt(
+        Math.max(0, camDist * camDist - activeBody.radius * activeBody.radius)
+      );
+      const far = Math.max(camDist + activeBody.radius * 3.0, horizonDist * 2.5);
+
+      this.localCamera.position.set(localCamPos64.x, localCamPos64.y, localCamPos64.z);
+      this.localCamera.quaternion.copy(camQuat);
+      this.localCamera.near = near;
+      this.localCamera.far = far;
+      this.localCamera.updateProjectionMatrix();
+
+      this._syncLocalLighting(activeBody);
+
+      const localPassFactor = activeBody.localPassRadiusFactor ?? 5.2;
+      const useLocalPass = camDist < activeBody.radius * localPassFactor;
+      if (useLocalPass) {
+        activeGlobe.update(this.localCamera, viewportHeight, this.frameCount, this.elapsedSec);
+      }
+      localReadyToShow = useLocalPass && activeGlobe.isRootReady();
+    }
+
+    // 4. Sync Pass 1 floating-origin SpaceScene
     this.spaceScene.update(
       camWorld64,
       camQuat,
       aspect,
-      this.activeBodyId,
+      isGodsEye ? null : this.activeBodyId,
       localReadyToShow,
       this.elapsedSec
     );
 
-    // 5. Two-Pass Render: SpaceScene -> Clear Depth -> LocalScene
+    // 5. Two-Pass Render: SpaceScene -> Clear Depth -> LocalScene (when close to active body)
     this.renderer.clear(true, true, true);
     this.renderer.render(this.spaceScene.scene, this.spaceScene.camera);
 
@@ -355,14 +490,25 @@ export class MultiPlanetEngine {
       this.renderer.render(this.localScene, this.localCamera);
     }
 
-    // 6. Push throttled telemetry (~10 Hz) to any subscribed HUD
+    // 6. Push smooth 60fps projected body screen positions for God's Eye labels
+    if (this._labelListeners.size > 0) {
+      const labels = isGodsEye
+        ? this.spaceScene.projectBodies(viewportWidth, viewportHeight)
+        : [];
+      for (const cb of this._labelListeners) {
+        cb(labels);
+      }
+    }
+
+    // 7. Push throttled telemetry (~10 Hz) to any subscribed HUD
     if (now - this._lastTelemetryPush > 100) {
       this._lastTelemetryPush = now;
       const snap = this.flightController.getTelemetrySnapshot();
       const payload = {
-        bodyId: activeBody.id,
-        bodyType: activeBody.type,
-        bodyName: activeBody.name,
+        viewMode: this.viewMode,
+        bodyId: isGodsEye ? GODS_EYE_VIEW.id : activeBody.id,
+        bodyType: isGodsEye ? 'overview' : activeBody.type,
+        bodyName: isGodsEye ? GODS_EYE_VIEW.name : activeBody.name,
         latDeg: snap.latDeg,
         lonDeg: snap.lonDeg,
         altitudeMeters: snap.altitudeMeters,
@@ -370,6 +516,10 @@ export class MultiPlanetEngine {
         visibleTiles: localReadyToShow ? activeGlobe.visibleTileCount : 0,
         maxZoom: localReadyToShow ? activeGlobe.maxVisibleZoom : 0,
         localReady: localReadyToShow,
+        simPlaying: this.simPlaying,
+        simSpeed: this.simSpeed,
+        simOrbitDays: this.simOrbitDays,
+        simSpinDays: this.simSpinDays,
         fps: this.fps,
       };
       for (const cb of this._telemetryListeners) {

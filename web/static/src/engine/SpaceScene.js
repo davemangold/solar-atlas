@@ -76,7 +76,6 @@ function createStarfield(count = 4200, radius = 48000) {
   const positions = new Float32Array(count * 3);
   const colors = new Float32Array(count * 3);
 
-  // Deterministic LCG so starfield stays stable across reloads
   let seed = 42197;
   const rand = () => {
     seed = (seed * 1664525 + 1013904223) >>> 0;
@@ -127,6 +126,58 @@ function createStarfield(count = 4200, radius = 48000) {
   return points;
 }
 
+/**
+ * Shared crisp radial beacon + ring texture for distant planets/moons in God's Eye View.
+ * Automatically fades out as the real planetary sphere grows large on screen.
+ */
+let _beaconTexture = null;
+function getBeaconTexture() {
+  if (_beaconTexture) return _beaconTexture;
+  const size = 128;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d');
+  const cx = size / 2;
+
+  // Soft core dot
+  const grad = ctx.createRadialGradient(cx, cx, 0, cx, cx, cx * 0.42);
+  grad.addColorStop(0.0, 'rgba(255, 255, 255, 1.0)');
+  grad.addColorStop(0.35, 'rgba(255, 255, 255, 0.85)');
+  grad.addColorStop(1.0, 'rgba(255, 255, 255, 0.0)');
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, size, size);
+
+  // Subtle orbital reticle ring
+  ctx.beginPath();
+  ctx.arc(cx, cx, cx * 0.62, 0, Math.PI * 2);
+  ctx.strokeStyle = 'rgba(255, 255, 255, 0.72)';
+  ctx.lineWidth = 3.2;
+  ctx.stroke();
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  _beaconTexture = tex;
+  return tex;
+}
+
+function createBeaconSprite(colorHex, scale = 0.024) {
+  const mat = new THREE.SpriteMaterial({
+    map: getBeaconTexture(),
+    color: new THREE.Color(colorHex),
+    blending: THREE.AdditiveBlending,
+    transparent: true,
+    opacity: 0,
+    sizeAttenuation: false,
+    depthWrite: false,
+    depthTest: true,
+  });
+  const sprite = new THREE.Sprite(mat);
+  sprite.scale.set(scale, scale, 1);
+  sprite.renderOrder = 4;
+  return sprite;
+}
+
 function loadImage(url) {
   return new Promise((resolve, reject) => {
     const img = new Image();
@@ -140,18 +191,17 @@ function loadImage(url) {
 /**
  * Pass 1 Scene: Floating-origin heliocentric Space Scene containing the starfield,
  * physical Sun light, true 3D Keplerian orbital paths, the radiant Sun body, and
- * lightweight distant proxy spheres for every planet and moon.
+ * lightweight distant proxy spheres + locator beacons for every planet and moon.
  */
 export class SpaceScene {
   constructor() {
     this.scene = new THREE.Scene();
 
-    // Wide far plane (90,000 units = 90M km) easily encompasses Neptune & future God's-eye view
+    // Wide far plane (90,000 units = 90M km) encompasses full Solar System & God's Eye View
     this.camera = new THREE.PerspectiveCamera(48, 1, 0.1, 90000);
     this.camera.position.set(0, 0, 0);
 
-    // Ambient + physical zero-decay PointLight centered at the Sun's live position so every
-    // planet/moon proxy is illuminated from the true Sun direction with exact Pass 2 parity
+    // Ambient + physical zero-decay PointLight centered at the Sun's live position
     this.ambientLight = new THREE.AmbientLight('#92add4', 0.44);
     this.scene.add(this.ambientLight);
 
@@ -162,7 +212,7 @@ export class SpaceScene {
     this.stars = createStarfield();
     this.scene.add(this.stars);
 
-    // True 3D Keplerian orbital paths (each anchored to its parent body's position64)
+    // True 3D Keplerian orbital paths (each anchored to its parent body's live position64)
     this.orbitsGroup = new THREE.Group();
     this.scene.add(this.orbitsGroup);
     /** @type {Array<{ body: any, parentId: string, line: THREE.LineLoop, samples: any[], baseColor: THREE.Color }>} */
@@ -173,6 +223,8 @@ export class SpaceScene {
     this.proxies = new Map();
     this._sunCamNorm = new THREE.Vector3();
     this._tmpSunDir = new THREE.Vector3();
+    this._tmpInvQuat = new THREE.Quaternion();
+    this._tmpProj = new THREE.Vector3();
     this._buildProxies();
   }
 
@@ -229,11 +281,11 @@ export class SpaceScene {
   }
 
   /**
-   * Shade closed orbital ring vertices with a subtle luminous prograde trail brightening
-   * behind the body's current orbital anomaly so orbital direction and plane read clearly.
+   * Shade closed orbital ring vertices with a luminous prograde trail brightening
+   * behind the body's live eccentric anomaly.
    */
-  _shadeOrbitColors(entry, simDays) {
-    const currentE = computeEccentricAnomaly(entry.body.orbit, simDays);
+  _shadeOrbitColors(entry, simOrbitDays) {
+    const currentE = computeEccentricAnomaly(entry.body.orbit, simOrbitDays);
     const colorAttr = entry.line.geometry.getAttribute('color');
     const arr = colorAttr.array;
     const { r, g, b } = entry.baseColor;
@@ -241,7 +293,6 @@ export class SpaceScene {
 
     for (let i = 0; i < entry.samples.length; i++) {
       const e = entry.samples[i].eccentricAnomaly;
-      // Positive angular lag behind the body along its prograde orbital motion
       const lag = ((currentE - e) % twoPi + twoPi) % twoPi;
       const trail = Math.exp(-lag * 1.45);
       const lead = Math.exp(-(twoPi - lag) * 7.5);
@@ -272,7 +323,9 @@ export class SpaceScene {
           mesh: sunVisuals.photosphere,
           sunVisuals,
           atmosphere: null,
+          beacon: null,
           material: null,
+          lastDistMeters: 0,
         });
         continue;
       }
@@ -293,6 +346,11 @@ export class SpaceScene {
         group.add(atmosphere);
       }
 
+      // Constant screen-size celestial beacon that fades in smoothly at God's Eye distances
+      const beaconScale = body.type === 'moon' ? 0.017 : 0.025;
+      const beacon = createBeaconSprite(body.swatch, beaconScale);
+      group.add(beacon);
+
       this.scene.add(group);
       this.proxies.set(body.id, {
         config: body,
@@ -301,10 +359,11 @@ export class SpaceScene {
         mesh,
         sunVisuals: null,
         atmosphere,
+        beacon,
         material: mat,
+        lastDistMeters: 0,
       });
 
-      // Stitch proxy texture asynchronously from the exact same root tiles used in Pass 2
       if (body.imageryLayers && body.imageryLayers[0]?.url) {
         this.refreshProxyTexture(body.id, body.imageryLayers[0]);
       }
@@ -369,7 +428,6 @@ export class SpaceScene {
         }
         await Promise.all(tasks);
 
-        // Reproject Mercator -> Equirectangular scanline-by-scanline
         for (let py = 0; py < outH; py++) {
           const lat = Math.PI * 0.5 - ((py + 0.5) / outH) * Math.PI;
           if (lat > MAX_MERCATOR_LAT_RAD && body.polarCaps) {
@@ -426,21 +484,21 @@ export class SpaceScene {
     this.setOrbitsVisible(visible);
   }
 
-  /** Refresh orbital trail vertex shading when simulation epoch changes. */
-  refreshOrbitTrails(simDays) {
+  /** Refresh orbital trail vertex shading as simulation time advances. */
+  refreshOrbitTrails(simOrbitDays) {
     for (const entry of this.orbitEntries) {
-      this._shadeOrbitColors(entry, simDays);
+      this._shadeOrbitColors(entry, simOrbitDays);
     }
   }
 
   /**
-   * Sync Pass 1 floating-origin positions every frame.
+   * Sync Pass 1 floating-origin positions, axial orientations, beacons, and lighting every frame.
    *
    * @param {{ x: number, y: number, z: number }} cameraWorldPos64
    * @param {THREE.Quaternion} cameraQuat
    * @param {number} aspect
-   * @param {string} activeBodyId
-   * @param {boolean} hideActiveProxy  // true once active body's Pass 2 is ready
+   * @param {string | null} activeBodyId
+   * @param {boolean} hideActiveProxy
    * @param {number} [elapsedSec=0]
    */
   update(cameraWorldPos64, cameraQuat, aspect, activeBodyId, hideActiveProxy, elapsedSec = 0) {
@@ -450,6 +508,9 @@ export class SpaceScene {
     }
     this.camera.position.set(0, 0, 0);
     this.camera.quaternion.copy(cameraQuat);
+    this.camera.updateMatrixWorld();
+
+    const tanHalfFov = Math.tan(THREE.MathUtils.degToRad(this.camera.fov * 0.5));
 
     // Keep physical PointLight locked to the Sun's floating-origin coordinates
     const sunPos64 = BODY_MAP.sun ? BODY_MAP.sun.position64 : ORIGIN_64;
@@ -460,7 +521,7 @@ export class SpaceScene {
       sunRel.z * SPACE_SCALE
     );
 
-    // Position each closed orbital ring relative to its parent body (Sun for planets, Earth for Moon)
+    // Position each closed orbital ring relative to its parent body
     for (const orbitEntry of this.orbitEntries) {
       const parentPos64 = BODY_MAP[orbitEntry.parentId]?.position64 || ORIGIN_64;
       const rel = sub64(parentPos64, cameraWorldPos64);
@@ -478,33 +539,80 @@ export class SpaceScene {
         rel.y * SPACE_SCALE,
         rel.z * SPACE_SCALE
       );
+      if (entry.config.orientationQuat) {
+        entry.group.quaternion.copy(entry.config.orientationQuat);
+      }
+
+      const distMeters = Math.hypot(rel.x, rel.y, rel.z);
+      entry.lastDistMeters = distMeters;
 
       if (entry.isStar && entry.sunVisuals) {
-        // Camera offset from Sun center normalized in Sun radii
+        // Transform camera offset into the Sun's tilted/spinning local frame for corona shader
         this._sunCamNorm.set(
           -rel.x / entry.config.radius,
           -rel.y / entry.config.radius,
           -rel.z / entry.config.radius
         );
+        if (entry.config.orientationQuat) {
+          this._tmpInvQuat.copy(entry.config.orientationQuat).invert();
+          this._sunCamNorm.applyQuaternion(this._tmpInvQuat);
+        }
         entry.sunVisuals.update(elapsedSec, this._sunCamNorm);
-      } else if (entry.atmosphere) {
-        const distMeters = Math.hypot(rel.x, rel.y, rel.z);
-        const altRatio = (distMeters - entry.config.radius) / entry.config.radius;
-        entry.atmosphere.material.uniforms.uAltRatio.value = Math.max(0.06, altRatio);
-        entry.atmosphere.material.uniforms.uSunDir.value.copy(
-          this._sunDirectionForBody(entry.config)
-        );
+      } else {
+        if (entry.atmosphere) {
+          const altRatio = (distMeters - entry.config.radius) / entry.config.radius;
+          entry.atmosphere.material.uniforms.uAltRatio.value = Math.max(0.06, altRatio);
+          entry.atmosphere.material.uniforms.uSunDir.value.copy(
+            this._sunDirectionForBody(entry.config)
+          );
+        }
+        if (entry.beacon) {
+          const screenFrac = entry.config.radius / Math.max(1, distMeters * tanHalfFov);
+          const fade = 1.0 - THREE.MathUtils.smoothstep(screenFrac, 0.012, 0.032);
+          entry.beacon.material.opacity = fade * 0.88;
+          entry.beacon.visible = fade > 0.01;
+        }
       }
 
-      const isActive = id === activeBodyId;
+      const isActive = activeBodyId !== null && id === activeBodyId;
       entry.group.visible = !(isActive && hideActiveProxy);
     }
   }
 
   /**
-   * Raycast against distant (visible) body spheres (Sun, planets, moons) for click-to-fly.
+   * Project all bodies to 2D viewport pixel coordinates for God's Eye floating labels.
+   *
+   * @param {number} width
+   * @param {number} height
+   */
+  projectBodies(width, height) {
+    const out = [];
+    for (const [id, entry] of this.proxies) {
+      this._tmpProj.copy(entry.group.position).project(this.camera);
+      const inFront = this._tmpProj.z >= -1 && this._tmpProj.z <= 1;
+      const x = (this._tmpProj.x * 0.5 + 0.5) * width;
+      const y = (-this._tmpProj.y * 0.5 + 0.5) * height;
+      const onScreen = inFront && x >= -40 && x <= width + 40 && y >= -40 && y <= height + 40;
+      out.push({
+        id,
+        name: entry.config.name,
+        type: entry.config.type,
+        swatch: entry.config.swatch,
+        x,
+        y,
+        visible: onScreen,
+        distMeters: entry.lastDistMeters,
+      });
+    }
+    return out;
+  }
+
+  /**
+   * Raycast against distant (visible) body spheres, falling back to a generous screen-space
+   * beacon hit check so tiny worlds in God's Eye View are effortless to click.
+   *
    * @param {THREE.Vector2} ndc
-   * @param {string} activeBodyId
+   * @param {string | null} activeBodyId
    * @returns {string | null}
    */
   pickDistantBody(ndc, activeBodyId) {
@@ -513,7 +621,7 @@ export class SpaceScene {
 
     const targets = [];
     for (const [id, entry] of this.proxies) {
-      if (id !== activeBodyId && entry.group.visible) {
+      if ((activeBodyId === null || id !== activeBodyId) && entry.group.visible) {
         targets.push(entry.mesh);
       }
     }
@@ -521,6 +629,22 @@ export class SpaceScene {
     if (hits.length > 0) {
       return hits[0].object.userData.bodyId || null;
     }
-    return null;
+
+    // Screen-space beacon fallback for distant bodies (essential in God's Eye View)
+    let bestId = null;
+    let bestDistSq = 0.048 * 0.048;
+    for (const [id, entry] of this.proxies) {
+      if ((activeBodyId !== null && id === activeBodyId) || !entry.group.visible) continue;
+      this._tmpProj.copy(entry.group.position).project(this.camera);
+      if (this._tmpProj.z < -1 || this._tmpProj.z > 1) continue;
+      const dx = this._tmpProj.x - ndc.x;
+      const dy = this._tmpProj.y - ndc.y;
+      const dSq = dx * dx + dy * dy;
+      if (dSq < bestDistSq) {
+        bestDistSq = dSq;
+        bestId = id;
+      }
+    }
+    return bestId;
   }
 }

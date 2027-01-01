@@ -526,6 +526,7 @@ export class SunGlobe {
     this.visuals = createSunVisuals(body.radius, { detail: 'local', includeHalo: false });
     this.group = this.visuals.group;
     this._camNorm = new THREE.Vector3();
+    this._invQuat = new THREE.Quaternion();
   }
 
   prewarmRoots() {}
@@ -559,7 +560,13 @@ export class SunGlobe {
    * @param {number} [elapsedSec=0]
    */
   update(camera, _viewportHeight, _frameCount, elapsedSec = 0) {
-    this._camNorm.copy(camera.position).divideScalar(this.body.radius);
+    if (this.body.orientationQuat) {
+      this.group.quaternion.copy(this.body.orientationQuat);
+      this._invQuat.copy(this.body.orientationQuat).invert();
+      this._camNorm.copy(camera.position).applyQuaternion(this._invQuat).divideScalar(this.body.radius);
+    } else {
+      this._camNorm.copy(camera.position).divideScalar(this.body.radius);
+    }
     this.visuals.update(elapsedSec, this._camNorm);
   }
 }

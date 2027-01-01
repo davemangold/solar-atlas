@@ -32,13 +32,25 @@ Defined in `SOLAR_SYSTEM_SLOTS` (`web/static/src/config/bodies.js`), leaving non
 | Uranus | Reserved | 25,362 | 3,850,000 | 0.773° | 30,688.5 | Outer ice giant corridor + major moons |
 | Neptune | Reserved | 24,622 | 4,850,000 | 1.770° | 60,182.0 | Outer corridor + Triton (total diameter ~9.7M km) |
 
-## Keplerian Orbits & Paths (`web/static/src/math/orbits.js`)
+## Keplerian Orbits, Axial Rotation & Accelerated Physics (`web/static/src/math/orbits.js`)
 
-- Each orbiting body stores real J2000 elements (`parentId`, `eccentricity`, `inclinationDeg`, `ascendingNodeDeg`, `argPeriapsisDeg`, `meanAnomalyDeg`, `orbitalPeriodDays`) plus its compressed `semiMajorAxis`.
-- `solveKepler(M, e)` solves Kepler's equation $M = E - e\sin E$ via Newton-Raphson to Float64 precision.
-- `computeOrbitBasis(orbit)` transforms the perifocal plane into the right-handed Y-up ecliptic frame.
-- `sampleOrbitPath64(orbit, 360)` generates closed 3D orbital ellipses rendered in `SpaceScene` as parent-anchored `THREE.LineLoop` paths with prograde wake brightening.
-- `updateSystemPositions64(BODIES, simDays)` resolves parent-before-child positions in place.
+- Each orbiting body stores real J2000 elements (`parentId`, `eccentricity`, `inclinationDeg`, `ascendingNodeDeg`, `argPeriapsisDeg`, `meanAnomalyDeg`, `orbitalPeriodDays`) plus its compressed `semiMajorAxis`, alongside realistic axial obliquity and sidereal rotation periods:
+  - **Sun**: `7.25°` axial tilt, `25.05`-day equatorial sidereal rotation (`250.5 s` at `1×`).
+  - **Earth**: `23.439°` axial tilt (creating natural seasons along its orbit), `1.0` Earth rotation baseline (`10.0 s` at `1×`), `365.256`-day orbit (`3600 s` at `1×`).
+  - **Moon**: `1.542°` axial tilt, `27.3217`-day orbit (`269.3 s` at `1×`), tidally locked so the lunar Near Side (`lon = 0°`, `+Z`) continuously faces Earth.
+  - **Mars**: `25.19°` axial tilt, `1.02876` Earth sidereal days (`10.29 s` at `1×`), `686.98`-day orbit (`6771 s` at `1×`).
+- **Accelerated Time Scale & Speed Control**:
+  - `1×` baseline: `BASE_EARTH_ROTATION_SECONDS = 10` (`BASE_SPIN_DAYS_PER_SEC = 0.1`), `BASE_EARTH_ORBIT_SECONDS = 3600` (`BASE_ORBIT_DAYS_PER_SEC = 365.256 / 3600`).
+  - Logarithmic speed control spans **`0.01×` (`100×` slower)** to **`100×` (`100×` faster)**:
+    - At `0.01×`: Earth rotation = `1,000 s`, Earth orbit = `360,000 s`.
+    - At `100×`: Earth rotation = `0.10 s`, Moon orbit = `2.69 s`, Earth orbit = `36.0 s`, Mars orbit = `67.7 s`.
+- `updateSystemState(BODIES, simOrbitDays, simSpinDays)` resolves parent-before-child positions and body-to-world orientation quaternions (`tiltQuat * spinQuat`) in place every frame while playing, and `spaceScene.refreshOrbitTrails(simOrbitDays)` updates prograde trail highlights live.
+- `FlightController` orbits planets in their inertial tilted equatorial frame (`body.tiltQuat`), so continents spin smoothly West → East beneath a steady camera while moving-target Bezier flights dynamically track orbiting worlds up to `100×` speed.
+
+## God's Eye View (`GODS_EYE_VIEW`)
+
+- First-class heliocentric overview preset anchored at `(0, 0, 0)` with four quick-jump vantages (**Oblique Ecliptic**, **Top-Down North**, **Edge-On Planes**, **Inner System**) and zoom range `320,000 km` – `12,000,000 km`.
+- Renders the entire Solar System in Pass 1 (`SpaceScene`) with constant screen-size glowing locator beacons (auto-fading as worlds grow large on approach), 60fps projected clickable labels, and generous screen-space beacon picking so clicking any moving world dives smoothly into its orbit.
 
 ## Radiant Sun & Heliocentric Lighting (`SunRenderer.js`)
 
@@ -51,8 +63,6 @@ Defined in `SOLAR_SYSTEM_SLOTS` (`web/static/src/config/bodies.js`), leaving non
   - Pass 1 uses a zero-decay `THREE.PointLight` locked to the Sun's floating-origin position, lighting every planet/moon from the true Sun direction with exact Pass 2 irradiance parity.
   - Pass 2 computes `normalize(sun.position64 - activeBody.position64)` for its `DirectionalLight` and atmosphere scattering uniform `uSunDir`.
 
-## Readiness for Future Phases
+## Next Expansions
 
-Because all body coordinates and orbital rings are already driven from real J2000 periods via `updateSystemPositions64(BODIES, simDays)` and `spaceScene.refreshOrbitTrails(simDays)`, adding a **God's-eye Solar System view** and **live relative-rate orbital simulation** in a future phase requires only:
-1. Advancing `simDays += dt * simDaysPerSecond` in `MultiPlanetEngine._tick`, calling `updateSystemPositions64(BODIES, simDays)`, and syncing camera anchor deltas for the active body.
-2. Adding an ecliptic-overview camera mode centered on the Sun (already within `SpaceScene.camera.far = 90,000` units).
+- Populate reserved orbital slots in `SOLAR_SYSTEM_SLOTS` (Mercury, Venus, Jupiter + Galilean moons, Saturn + rings + Titan, Uranus, Neptune + Triton) using real open planetary imagery/DEM datasets.

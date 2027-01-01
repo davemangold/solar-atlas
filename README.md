@@ -7,10 +7,11 @@ A single-binary Go + Three.js (standard JavaScript) web application demonstratin
 1. **Single-Binary Go Server (`cmd/solaratlas/`, `internal/server/`, `web/embed.go`)**
    - Pure-Go (`CGO_ENABLED=0`) HTTP server embedding `web/static/` via `go:embed`, exposing `GET /api/health` with build metadata, security headers, and graceful shutdown.
 
-2. **Heliocentric Float64 Orbits & Compressed Solar System (`web/static/src/config/bodies.js`, `web/static/src/math/orbits.js`, `web/static/src/math/float64.js`)**
+2. **Heliocentric Float64 Orbits, Axial Rotation & God's Eye View (`web/static/src/config/bodies.js`, `web/static/src/math/orbits.js`, `web/static/src/math/float64.js`)**
    - Planetary and lunar radii are true-to-life (Earth `6,371 km`, Moon `1,737 km`, Mars `3,390 km`), while the Sun (`82,000 km`) and interplanetary orbital corridors are scaled down for snappy flight with reserved non-overlapping room for Mercury, Venus, gas/ice giants, and major moons (see [docs/solar-system.md](docs/solar-system.md)).
-   - Bodies sit on realistic J2000 inclined Keplerian orbital planes (Earth `0.00°`, Moon `5.145°` around Earth, Mars `1.85°`) with real eccentricities and sidereal periods ready for live orbital simulation.
-   - All coordinates are tracked in JS `Float64`, anchoring `(0, 0, 0)` to the active body in Pass 2 with an atomic mid-flight origin swap.
+   - Bodies sit on realistic J2000 inclined Keplerian orbital planes (Earth `0.00°`, Moon `5.145°` around Earth, Mars `1.85°`) and rotate on realistically tilted axes (Earth `23.44°`, Mars `25.19°`, Sun `7.25°`, Moon `1.54°` tidally locked to Earth).
+   - **Live Physics Playback:** Play/pause orbital & rotational physics at an accelerated `1×` baseline (**10 s** per Earth rotation, **3600 s** per Earth orbit) with a logarithmic speed control spanning **`0.01×` (100× slower)** to **`100×` (100× faster)**.
+   - **God's Eye View:** Dedicated heliocentric overview preset with quick vantage angles (*Oblique Ecliptic*, *Top-Down North*, *Edge-On Planes*, *Inner System*), glowing distant beacons, 60fps clickable body labels, and moving-target flights.
 
 3. **Radiant Procedural Sun & Two-Pass Pipeline (`web/static/src/engine/SunRenderer.js`, `MultiPlanetEngine.js`, `SpaceScene.js`)**
    - **Flyable Sun (`SunRenderer.js`):** Animated 3D domain-warped boiling photosphere (with Photosphere, H-Alpha Chromosphere, and SDO 171 Å EUV views), distance-invariant volumetric coronal streamers, 3D magnetic prominence loops, and starlight halo glare.
@@ -54,12 +55,15 @@ CLI flags:
 
 ## Controls
 
-- **Left-drag:** Orbit / pan across planetary or solar surface
+- **Left-drag:** Orbit / pan across planetary surface, Sun, or Solar System (in God's Eye View)
 - **Right-drag** (or **Shift/Ctrl + Drag**): Tilt toward horizon & rotate heading
 - **Scroll wheel:** Smooth exponential zoom from surface ridges out to solar-system orbital scale
 - **Double-click:** Zoom smoothly into a surface spot
-- **Click any body in the sky** (or press `1` Sun, `2` Earth, `3` Moon, `4` Mars): Seamless interplanetary flight
-- **`R`:** Reset orbital view on the active body
+- **Click any body, beacon, or label** (or press `1` Sun, `2` Earth, `3` Moon, `4` Mars): Seamless flight (intercepts moving planets)
+- **`G` (or `0`):** Jump to **God's Eye View**
+- **`Space`:** Play / Pause orbital & rotational physics
+- **`[` / `]`:** Halve / double simulation speed (`0.01×` – `100×`)
+- **`R`:** Reset view on the active body or God's Eye overview
 
 ## Documentation
 

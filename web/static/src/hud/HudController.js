@@ -1,7 +1,25 @@
+import { BASE_EARTH_ORBIT_SECONDS, BASE_EARTH_ROTATION_SECONDS } from '../math/orbits.js';
+
+function formatSpeed(speed) {
+  if (Math.abs(speed - 1) < 0.005) return '1×';
+  if (speed < 0.1) return `${speed.toFixed(2)}×`;
+  if (speed < 1) return `${speed.toFixed(2)}×`;
+  if (speed < 10) return `${speed.toFixed(1)}×`;
+  return `${Math.round(speed)}×`;
+}
+
+function formatDurationShort(sec) {
+  if (sec < 1) return `${sec.toFixed(2)}s`;
+  if (sec < 60) return `${sec < 10 ? sec.toFixed(1) : Math.round(sec)}s`;
+  const mins = sec / 60;
+  if (mins < 60) return `${mins < 10 ? mins.toFixed(1) : Math.round(mins)}m`;
+  const hrs = mins / 60;
+  return `${hrs < 10 ? hrs.toFixed(1) : Math.round(hrs)}h`;
+}
+
 /**
  * Minimal, fully decoupled HUD controller.
- * Talks exclusively to MultiPlanetEngine's public API and throttled telemetry stream,
- * so the HUD can later be replaced with React/Svelte/etc. without touching the 3D engine.
+ * Talks exclusively to MultiPlanetEngine's public API and telemetry streams.
  */
 export class HudController {
   /**
@@ -10,6 +28,7 @@ export class HudController {
   constructor(engine) {
     this.engine = engine;
 
+    this.spaceLabelsEl = document.getElementById('space-labels');
     this.planetBar = document.getElementById('planet-bar');
     this.landmarkBar = document.getElementById('landmark-bar');
     this.flightBadge = document.getElementById('flight-badge');
@@ -25,12 +44,21 @@ export class HudController {
       document.getElementById('ambient-slider')
     );
     this.ambientValue = document.getElementById('ambient-value');
+    this.layerGroup = document.getElementById('layer-group');
     this.layerLabel = document.getElementById('layer-label');
     this.layerSelect = /** @type {HTMLSelectElement} */ (document.getElementById('layer-select'));
     this.orbitsToggle = /** @type {HTMLInputElement} */ (document.getElementById('orbits-toggle'));
     this.wireframeToggle = /** @type {HTMLInputElement} */ (
       document.getElementById('wireframe-toggle')
     );
+
+    this.playToggle = /** @type {HTMLButtonElement} */ (document.getElementById('play-toggle'));
+    this.playIcon = document.getElementById('play-icon');
+    this.playLabel = document.getElementById('play-label');
+    this.speedSlider = /** @type {HTMLInputElement} */ (document.getElementById('speed-slider'));
+    this.speedReset = /** @type {HTMLButtonElement} */ (document.getElementById('speed-reset'));
+    this.simRates = document.getElementById('sim-rates');
+    this.simClock = document.getElementById('sim-clock');
 
     this.telBody = document.getElementById('tel-body');
     this.telCoords = document.getElementById('tel-coords');
@@ -39,18 +67,25 @@ export class HudController {
     this.telFps = document.getElementById('tel-fps');
 
     /** @type {Map<string, HTMLButtonElement>} */
-    this.planetButtons = new Map();
+    this.presetButtons = new Map();
+    /** @type {Map<string, HTMLButtonElement>} */
+    this.spaceLabelButtons = new Map();
 
-    this._buildPlanetButtons();
+    this._buildPresetButtons();
+    this._buildSpaceLabels();
     this._bindControls();
-    this._syncBodyUI(engine.getActiveBody().id);
+    this._syncViewUI(engine.getViewMode(), engine.getActiveBody().id);
+    this._syncSimUI(engine.getSimState());
 
-    engine.onBodyChange((bodyId) => this._syncBodyUI(bodyId));
+    engine.onViewChange((mode, bodyId) => this._syncViewUI(mode, bodyId));
+    engine.onSimStateChange((state) => this._syncSimUI(state));
     engine.onTelemetry((tel) => this._renderTelemetry(tel));
+    engine.onProjectedBodies((labels) => this._renderSpaceLabels(labels));
   }
 
-  _buildPlanetButtons() {
+  _buildPresetButtons() {
     this.planetBar.innerHTML = '';
+
     for (const body of this.engine.getBodies()) {
       const btn = document.createElement('button');
       btn.type = 'button';
@@ -72,30 +107,151 @@ export class HudController {
       });
 
       this.planetBar.appendChild(btn);
-      this.planetButtons.set(body.id, btn);
+      this.presetButtons.set(body.id, btn);
+    }
+
+    // Visual divider + God's Eye View preset
+    const sep = document.createElement('span');
+    sep.className = 'pill-sep';
+    sep.setAttribute('aria-hidden', 'true');
+    this.planetBar.appendChild(sep);
+
+    const godsEye = this.engine.getGodsEyeConfig();
+    const geBtn = document.createElement('button');
+    geBtn.type = 'button';
+    geBtn.className = 'pill-btn';
+    geBtn.dataset.bodyId = godsEye.id;
+    geBtn.dataset.bodyType = 'overview';
+    geBtn.title = "Heliocentric Solar System overview (G)";
+
+    const geSwatch = document.createElement('span');
+    geSwatch.className = 'pill-swatch';
+
+    const geLabel = document.createElement('span');
+    geLabel.textContent = godsEye.name;
+
+    geBtn.appendChild(geSwatch);
+    geBtn.appendChild(geLabel);
+    geBtn.addEventListener('click', () => {
+      this.engine.flyToGodsEye();
+    });
+
+    this.planetBar.appendChild(geBtn);
+    this.presetButtons.set(godsEye.id, geBtn);
+  }
+
+  _buildSpaceLabels() {
+    if (!this.spaceLabelsEl) return;
+    this.spaceLabelsEl.innerHTML = '';
+    for (const body of this.engine.getBodies()) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'space-label hidden';
+
+      const dot = document.createElement('span');
+      dot.className = 'space-label-dot';
+      dot.style.background = body.swatch;
+
+      const text = document.createElement('span');
+      text.textContent = body.name.toUpperCase();
+
+      btn.appendChild(dot);
+      btn.appendChild(text);
+      btn.addEventListener('click', () => {
+        this.engine.flyToBody(body.id);
+      });
+
+      this.spaceLabelsEl.appendChild(btn);
+      this.spaceLabelButtons.set(body.id, btn);
     }
   }
 
-  _syncBodyUI(bodyId) {
-    for (const [id, btn] of this.planetButtons) {
-      btn.classList.toggle('active', id === bodyId);
+  _renderSpaceLabels(projected) {
+    if (!this.spaceLabelsEl) return;
+    if (!projected || projected.length === 0) {
+      for (const btn of this.spaceLabelButtons.values()) {
+        btn.classList.add('hidden');
+      }
+      return;
+    }
+
+    const earthProj = projected.find((p) => p.id === 'earth');
+
+    for (const item of projected) {
+      const btn = this.spaceLabelButtons.get(item.id);
+      if (!btn) continue;
+      if (!item.visible) {
+        btn.classList.add('hidden');
+        continue;
+      }
+
+      let ox = 14;
+      let oy = -12;
+      if (item.id === 'sun') {
+        ox = 22;
+        oy = -20;
+      } else if (item.id === 'moon' && earthProj && earthProj.visible) {
+        // Offset Moon label gently when close to Earth in screen space to prevent overlap
+        const screenDist = Math.hypot(item.x - earthProj.x, item.y - earthProj.y);
+        if (screenDist < 42) {
+          ox = 14;
+          oy = 12;
+        }
+      }
+
+      btn.classList.remove('hidden');
+      btn.style.transform = `translate3d(${Math.round(item.x + ox)}px, ${Math.round(item.y + oy)}px, 0)`;
+    }
+  }
+
+  _syncViewUI(viewMode, bodyId) {
+    const isGodsEye = viewMode === 'gods-eye';
+    const activePresetId = isGodsEye ? this.engine.getGodsEyeConfig().id : bodyId;
+
+    for (const [id, btn] of this.presetButtons) {
+      btn.classList.toggle('active', id === activePresetId);
+    }
+
+    if (isGodsEye) {
+      if (this.exaggerationGroup) this.exaggerationGroup.classList.add('disabled');
+      this.exaggerationSlider.disabled = true;
+      if (this.layerGroup) this.layerGroup.classList.add('disabled');
+      this.layerSelect.disabled = true;
+      if (this.layerLabel) this.layerLabel.textContent = 'Surface Layer';
+      this.layerSelect.innerHTML = '<option>Solar System Overview</option>';
+
+      this.landmarkBar.innerHTML = '';
+      for (const v of this.engine.getGodsEyeConfig().vantages) {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'landmark-btn';
+        btn.textContent = v.name;
+        btn.addEventListener('click', () => {
+          this.engine.flyToGodsEye(v);
+        });
+        this.landmarkBar.appendChild(btn);
+      }
+      return;
     }
 
     const body = this.engine.getActiveBody();
     const globe = this.engine.getActiveGlobe();
     const isStar = body.type === 'star';
 
-    // Terrain elevation exaggeration only applies to solid planetary/lunar bodies
     if (this.exaggerationGroup) {
       this.exaggerationGroup.classList.toggle('disabled', isStar);
     }
     this.exaggerationSlider.disabled = isStar;
 
+    if (this.layerGroup) {
+      this.layerGroup.classList.remove('disabled');
+    }
+    this.layerSelect.disabled = false;
+
     if (this.layerLabel) {
       this.layerLabel.textContent = isStar ? 'Solar Spectrum' : 'Surface Layer';
     }
 
-    // Update quick-jump landmarks for the active body
     this.landmarkBar.innerHTML = '';
     for (const lm of body.landmarks) {
       const btn = document.createElement('button');
@@ -108,7 +264,6 @@ export class HudController {
       this.landmarkBar.appendChild(btn);
     }
 
-    // Populate surface imagery / spectral layer dropdown
     this.layerSelect.innerHTML = '';
     body.imageryLayers.forEach((layer, idx) => {
       const opt = document.createElement('option');
@@ -117,6 +272,22 @@ export class HudController {
       if (idx === globe.imageryLayerIndex) opt.selected = true;
       this.layerSelect.appendChild(opt);
     });
+  }
+
+  _syncSimUI(state) {
+    this.playToggle.classList.toggle('playing', state.playing);
+    this.playIcon.textContent = state.playing ? '⏸' : '▶';
+    this.playLabel.textContent = state.playing ? 'Pause' : 'Play';
+
+    const logVal = Math.log10(Math.max(0.01, Math.min(100, state.speed)));
+    if (document.activeElement !== this.speedSlider) {
+      this.speedSlider.value = logVal.toFixed(2);
+    }
+
+    this.speedReset.textContent = formatSpeed(state.speed);
+    const rotSec = BASE_EARTH_ROTATION_SECONDS / state.speed;
+    const orbSec = BASE_EARTH_ORBIT_SECONDS / state.speed;
+    this.simRates.textContent = `Earth rot ${formatDurationShort(rotSec)} · orbit ${formatDurationShort(orbSec)}`;
   }
 
   _bindControls() {
@@ -151,15 +322,62 @@ export class HudController {
       this.engine.setWireframe(this.wireframeToggle.checked);
     });
 
-    // Dynamic keyboard shortcuts matching body catalog order: 1 = Sun, 2 = Earth, 3 = Moon, 4 = Mars, R = reset
+    // Physics Play / Pause & logarithmic 0.01x .. 100x speed controls
+    this.playToggle.addEventListener('click', () => {
+      this.engine.togglePlay();
+    });
+
+    this.speedSlider.addEventListener('input', () => {
+      let exp = parseFloat(this.speedSlider.value);
+      // Gentle magnetic detent right at 1x (exp == 0)
+      if (Math.abs(exp) < 0.035) {
+        exp = 0;
+        this.speedSlider.value = '0';
+      }
+      const speed = Math.pow(10, exp);
+      this.engine.setSimSpeed(speed);
+    });
+
+    this.speedReset.addEventListener('click', () => {
+      this.speedSlider.value = '0';
+      this.engine.setSimSpeed(1.0);
+    });
+
+    // Keyboard shortcuts: 1-N bodies, G/0 God's Eye, Space Play/Pause, [/] speed, R reset
     window.addEventListener('keydown', (e) => {
       if (e.target instanceof HTMLInputElement || e.target instanceof HTMLSelectElement) return;
+
+      if (e.code === 'Space') {
+        e.preventDefault();
+        if (document.activeElement instanceof HTMLButtonElement) {
+          document.activeElement.blur();
+        }
+        this.engine.togglePlay();
+        return;
+      }
+      if (e.key === 'g' || e.key === 'G' || e.key === '0') {
+        this.engine.flyToGodsEye();
+        return;
+      }
+      if (e.key === '[') {
+        this.engine.setSimSpeed(this.engine.getSimState().speed / 2);
+        return;
+      }
+      if (e.key === ']') {
+        this.engine.setSimSpeed(this.engine.getSimState().speed * 2);
+        return;
+      }
+
       const bodies = this.engine.getBodies();
       const idx = parseInt(e.key, 10) - 1;
       if (!Number.isNaN(idx) && idx >= 0 && idx < bodies.length) {
         this.engine.flyToBody(bodies[idx].id);
       } else if (e.key === 'r' || e.key === 'R') {
-        this.engine.flyToBody(this.engine.getActiveBody().id);
+        if (this.engine.getViewMode() === 'gods-eye') {
+          this.engine.flyToGodsEye();
+        } else {
+          this.engine.flyToBody(this.engine.getActiveBody().id);
+        }
       }
     });
   }
@@ -171,23 +389,36 @@ export class HudController {
     const lonHem = tel.lonDeg >= 0 ? 'E' : 'W';
     this.telCoords.textContent = `${Math.abs(tel.latDeg).toFixed(2)}°${latHem}, ${Math.abs(tel.lonDeg).toFixed(2)}°${lonHem}`;
 
+    const distLabel = tel.viewMode === 'gods-eye' ? 'DIST' : 'ALT';
     if (tel.altitudeMeters >= 1_000_000_000) {
-      this.telAlt.textContent = `ALT ${(tel.altitudeMeters / 1_000_000_000).toFixed(2)}M km`;
+      this.telAlt.textContent = `${distLabel} ${(tel.altitudeMeters / 1_000_000_000).toFixed(2)}M km`;
     } else if (tel.altitudeMeters >= 100_000) {
-      this.telAlt.textContent = `ALT ${Math.round(tel.altitudeMeters / 1000).toLocaleString()} km`;
+      this.telAlt.textContent = `${distLabel} ${Math.round(tel.altitudeMeters / 1000).toLocaleString()} km`;
     } else if (tel.altitudeMeters >= 10_000) {
-      this.telAlt.textContent = `ALT ${(tel.altitudeMeters / 1000).toFixed(1)} km`;
+      this.telAlt.textContent = `${distLabel} ${(tel.altitudeMeters / 1000).toFixed(1)} km`;
     } else {
-      this.telAlt.textContent = `ALT ${Math.round(tel.altitudeMeters).toLocaleString()} m`;
+      this.telAlt.textContent = `${distLabel} ${Math.round(tel.altitudeMeters).toLocaleString()} m`;
     }
 
-    if (tel.bodyType === 'star') {
+    if (tel.viewMode === 'gods-eye') {
+      this.telTiles.textContent = tel.simPlaying ? 'ORBITING LIVE' : 'SYSTEM OVERVIEW';
+    } else if (tel.bodyType === 'star') {
       this.telTiles.textContent = tel.localReady ? 'SOLAR PLASMA' : 'SOLAR PROXY';
     } else {
       this.telTiles.textContent =
         tel.visibleTiles > 0 ? `TILES ${tel.visibleTiles} (z${tel.maxZoom})` : 'SPACE PROXY';
     }
     this.telFps.textContent = `${tel.fps} FPS`;
+
+    // Update elapsed simulation day clock
+    const d = tel.simOrbitDays || 0;
+    if (d >= 365.256) {
+      const years = Math.floor(d / 365.256);
+      const remDays = d - years * 365.256;
+      this.simClock.textContent = `Y${years} D${remDays.toFixed(0).padStart(3, '0')}`;
+    } else {
+      this.simClock.textContent = `DAY ${d.toFixed(1)}`;
+    }
 
     this.flightBadge.classList.toggle('hidden', !tel.isFlying);
   }

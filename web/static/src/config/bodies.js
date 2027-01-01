@@ -1,5 +1,5 @@
 /**
- * Solar System body catalog and compressed heliocentric scale model.
+ * Solar System body catalog, compressed heliocentric scale model, and preset views.
  *
  * Design philosophy ("Outer Wilds with real geo data & physics"):
  *  - Planetary and lunar radii are true-to-life in Float64 METERS so real-world DEMs,
@@ -7,12 +7,12 @@
  *  - The Sun uses a compressed monumental radius (82,000 km — larger than Jupiter's
  *    69,911 km and ~12.9x Earth) so it feels radiant and commanding across the sky
  *    while leaving comfortable orbital corridors for all 8 planets and major moons.
- *  - Orbital planes use real J2000 inclinations, eccentricities, ascending nodes,
- *    arguments of periapsis, and sidereal periods; only semi-major axes are compressed
+ *  - Orbital planes and axial rotations use real J2000 inclinations, eccentricities,
+ *    obliquities, and relative sidereal periods; only semi-major axes are compressed
  *    so interplanetary flight takes seconds and neighboring worlds stay visible.
  */
 
-import { updateSystemPositions64 } from '../math/orbits.js';
+import { updateSystemState } from '../math/orbits.js';
 
 export const SPACE_SCALE = 1e-6; // 1 SpaceScene unit = 1,000 km
 
@@ -33,6 +33,30 @@ export const SOLAR_SYSTEM_SLOTS = {
   saturn: { radius: 58_232_000, semiMajorAxis: 2_850_000_000, inclinationDeg: 2.489, periodDays: 10759.22 },
   uranus: { radius: 25_362_000, semiMajorAxis: 3_850_000_000, inclinationDeg: 0.773, periodDays: 30688.5 },
   neptune: { radius: 24_622_000, semiMajorAxis: 4_850_000_000, inclinationDeg: 1.77, periodDays: 60182.0 },
+};
+
+/**
+ * Preset heliocentric God's Eye overview configuration and quick-jump vantage angles.
+ */
+export const GODS_EYE_VIEW = {
+  id: 'gods-eye',
+  name: "God's Eye",
+  swatch: '#8be0ff',
+  minAltitude: 320_000_000,
+  maxAltitude: 12_000_000_000,
+  defaultView: {
+    lat: 44,
+    lon: -18,
+    altitude: 2_450_000_000,
+    tiltDeg: 0,
+    headingDeg: 0,
+  },
+  vantages: [
+    { name: 'Oblique Ecliptic', lat: 44, lon: -18, altitude: 2_450_000_000, tiltDeg: 0, headingDeg: 0 },
+    { name: 'Top-Down North', lat: 85, lon: -45, altitude: 2_650_000_000, tiltDeg: 0, headingDeg: 0 },
+    { name: 'Edge-On Planes', lat: 5, lon: -32, altitude: 2_150_000_000, tiltDeg: 0, headingDeg: 0 },
+    { name: 'Inner System', lat: 32, lon: 12, altitude: 1_550_000_000, tiltDeg: 0, headingDeg: 0 },
+  ],
 };
 
 /**
@@ -76,6 +100,10 @@ export const SOLAR_SYSTEM_SLOTS = {
  * @property {number} [localPassRadiusFactor] // Pass 2 activation threshold in multiples of radius
  * @property {{ x: number, y: number, z: number }} position64
  * @property {import('../math/orbits.js').OrbitElements | null} orbit
+ * @property {import('../math/orbits.js').RotationElements} rotation
+ * @property {import('three').Quaternion} [tiltQuat]
+ * @property {import('three').Quaternion} [orientationQuat]
+ * @property {number} [spinAngleRad]
  * @property {{ color: string, opacity?: number } | null} orbitVisual
  * @property {'mercator' | 'equirectangular' | 'procedural-star'} projection
  * @property {number} rootZoom
@@ -103,6 +131,13 @@ export const BODIES = [
     localPassRadiusFactor: 3.4,
     position64: { x: 0, y: 0, z: 0 },
     orbit: null,
+    // Real 7.25° solar obliquity to the ecliptic; 25.05-day equatorial sidereal rotation
+    rotation: {
+      axialTiltDeg: 7.25,
+      tiltAzimuthDeg: 15,
+      rotationPeriodDays: 25.05,
+      initialSpinDeg: 0,
+    },
     orbitVisual: null,
     projection: 'procedural-star',
     rootZoom: 0,
@@ -163,6 +198,13 @@ export const BODIES = [
       argPeriapsisDeg: 102.937,
       meanAnomalyDeg: 303.7,
       orbitalPeriodDays: 365.256,
+    },
+    // Real 23.439° axial obliquity (causes realistic seasons along orbit); 1.000 Earth rotation baseline
+    rotation: {
+      axialTiltDeg: 23.439,
+      tiltAzimuthDeg: 0,
+      rotationPeriodDays: 1.0,
+      initialSpinDeg: 0,
     },
     orbitVisual: {
       color: '#4da6ff',
@@ -230,8 +272,7 @@ export const BODIES = [
     radius: SOLAR_SYSTEM_SLOTS.moon.radius,
     localPassRadiusFactor: 5.2,
     position64: { x: 0, y: 0, z: 0 },
-    // True 5.145° inclination to the ecliptic orbiting Earth; epoch anomaly places Moon
-    // brightly sunlit and clearly elevated off Earth's ecliptic plane.
+    // True 5.145° inclination to the ecliptic orbiting Earth
     orbit: {
       parentId: 'earth',
       semiMajorAxis: SOLAR_SYSTEM_SLOTS.moon.semiMajorAxis,
@@ -242,6 +283,13 @@ export const BODIES = [
       argPeriapsisDeg: 318.15,
       meanAnomalyDeg: 306.0,
       orbitalPeriodDays: 27.3217,
+    },
+    // Real 1.542° obliquity to ecliptic; tidally locked so the lunar Near Side (+Z, lon 0°) always faces Earth
+    rotation: {
+      axialTiltDeg: 1.542,
+      tiltAzimuthDeg: 35,
+      rotationPeriodDays: 27.3217,
+      tidallyLocked: true,
     },
     orbitVisual: {
       color: '#c8cfd8',
@@ -261,7 +309,7 @@ export const BODIES = [
     polarCaps: null,
     defaultView: {
       lat: 8,
-      lon: -25,
+      lon: -10,
       altitude: 4_600_000,
       tiltDeg: 12,
       headingDeg: 0,
@@ -305,8 +353,7 @@ export const BODIES = [
     radius: SOLAR_SYSTEM_SLOTS.mars.radius,
     localPassRadiusFactor: 5.2,
     position64: { x: 0, y: 0, z: 0 },
-    // True 1.85° inclination to the ecliptic with real 0.0934 eccentricity; epoch anomaly
-    // places Mars near ~74° ecliptic lon, visibly inclined above the ecliptic beyond Earth.
+    // True 1.85° inclination to the ecliptic with real 0.0934 eccentricity
     orbit: {
       parentId: 'sun',
       semiMajorAxis: SOLAR_SYSTEM_SLOTS.mars.semiMajorAxis,
@@ -317,6 +364,13 @@ export const BODIES = [
       argPeriapsisDeg: 286.502,
       meanAnomalyDeg: 88.0,
       orbitalPeriodDays: 686.98,
+    },
+    // Real 25.19° axial obliquity; sidereal rotation ratio 24.6229h / 23.9345h = 1.02876 Earth sidereal days
+    rotation: {
+      axialTiltDeg: 25.19,
+      tiltAzimuthDeg: 28,
+      rotationPeriodDays: 1.02876,
+      initialSpinDeg: 0,
     },
     orbitVisual: {
       color: '#e88254',
@@ -374,8 +428,8 @@ export const BODIES = [
   },
 ];
 
-// Initialize all heliocentric Float64 positions from Keplerian elements at epoch t = 0
-updateSystemPositions64(BODIES, 0);
+// Initialize all heliocentric Float64 positions and axial orientations at epoch t = 0
+updateSystemState(BODIES, 0, 0);
 
 /** @type {Record<string, BodyConfig>} */
 export const BODY_MAP = Object.fromEntries(BODIES.map((b) => [b.id, b]));

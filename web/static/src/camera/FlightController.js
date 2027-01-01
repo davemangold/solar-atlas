@@ -18,21 +18,36 @@ import {
   wrapLonDeg,
 } from '../math/float64.js';
 
+const GODS_EYE_ANCHOR = {
+  id: 'gods-eye',
+  type: 'overview',
+  radius: 0,
+  position64: { x: 0, y: 0, z: 0 },
+  tiltQuat: null,
+  orientationQuat: null,
+  spinAngleRad: 0,
+};
+
+const _tmpVec = new THREE.Vector3();
+const _tmpInvQuat = new THREE.Quaternion();
+
 /**
  * Compute exact camera world position (Float64) and orientation (Quaternion)
- * from local planetary orbit parameters (lat, lon, range, tilt, heading).
+ * from local orbit parameters (lat, inertialLon, range, tilt, heading) around
+ * an anchor body or the heliocentric God's Eye origin.
  *
- * Orthogonal basis guarantees zero gimbal lock even at tilt = 0 (nadir view).
+ * Uses the body's inertial axial tilt quaternion (`anchor.tiltQuat`) so the camera
+ * orbits cleanly around true tilted geographic poles while the planet spins beneath it.
  *
- * @param {import('../config/bodies.js').BodyConfig} body
+ * @param {any} anchor
  * @param {number} latRad
- * @param {number} lonRad
- * @param {number} range          // meters from target point on mean surface
+ * @param {number} lonRad         // inertial equatorial longitude (radians)
+ * @param {number} range          // meters from target point on mean surface (or origin if radius == 0)
  * @param {number} tiltRad        // 0 = straight down, ~1.28 rad (~73°) = grazing horizon
  * @param {number} headingRad     // 0 = North up, +pi/2 = East up
  * @param {number} surfaceElev    // optional surface elevation offset in meters
  */
-export function computeOrbitPose(body, latRad, lonRad, range, tiltRad, headingRad, surfaceElev = 0) {
+export function computeOrbitPose(anchor, latRad, lonRad, range, tiltRad, headingRad, surfaceElev = 0) {
   const { east, north, up } = geodeticENU(latRad, lonRad);
   const cosH = Math.cos(headingRad);
   const sinH = Math.sin(headingRad);
@@ -63,9 +78,11 @@ export function computeOrbitPose(body, latRad, lonRad, range, tiltRad, headingRa
   // Camera +X = camY x camZ (right-handed)
   const camX = normalize64(cross64(camY, camZ));
 
-  const targetLocal = geodeticToCartesian(latRad, lonRad, body.radius + surfaceElev);
-  const localPos = add64(targetLocal, scale64(camZ, range));
-  const worldPos64 = add64(body.position64, localPos);
+  const targetLocal =
+    anchor.radius > 0
+      ? geodeticToCartesian(latRad, lonRad, anchor.radius + surfaceElev)
+      : { x: 0, y: 0, z: 0 };
+  let localPos = add64(targetLocal, scale64(camZ, range));
 
   const basis = new THREE.Matrix4().makeBasis(
     new THREE.Vector3(camX.x, camX.y, camX.z),
@@ -74,6 +91,13 @@ export function computeOrbitPose(body, latRad, lonRad, range, tiltRad, headingRa
   );
   const quaternion = new THREE.Quaternion().setFromRotationMatrix(basis);
 
+  if (anchor.tiltQuat) {
+    _tmpVec.set(localPos.x, localPos.y, localPos.z).applyQuaternion(anchor.tiltQuat);
+    localPos = { x: _tmpVec.x, y: _tmpVec.y, z: _tmpVec.z };
+    quaternion.premultiply(anchor.tiltQuat);
+  }
+
+  const worldPos64 = add64(anchor.position64, localPos);
   return { worldPos64, localPos, quaternion };
 }
 
@@ -112,13 +136,7 @@ function lookAtQuat64(eye64, target64, upVec3) {
 }
 
 /**
- * Unified Planetary Orbit + Interplanetary Flight Camera Controller.
- *
- * Manages:
- *  - Smooth damped planetary orbit, pan, tilt, heading, and exponential zoom
- *  - Terrain collision floor so camera never clips underground
- *  - C2-continuous cubic Bezier interplanetary flight with atomic mid-flight origin swap
- *  - Same-planet great-circle landmark hops
+ * Unified Planetary Orbit, God's Eye Overview, and Moving-Target Interplanetary Flight Controller.
  */
 export class FlightController {
   /**
@@ -126,26 +144,30 @@ export class FlightController {
    * @param {{
    *   getActiveBody: () => import('../config/bodies.js').BodyConfig,
    *   getBodyById: (id: string) => import('../config/bodies.js').BodyConfig | undefined,
+   *   getGodsEyeConfig: () => any,
    *   sampleTerrainElevation: (latRad: number, lonRad: number) => number,
    *   pickDistantBody: (ndc: THREE.Vector2) => string | null,
    *   pickLocalSurface: (ndc: THREE.Vector2) => { latRad: number, lonRad: number } | null,
    *   onPrewarmBody: (bodyId: string) => void,
    *   onSwitchActiveBody: (bodyId: string) => void,
+   *   onViewModeChange: (mode: 'body' | 'gods-eye') => void,
    * }} hooks
    */
   constructor(domElement, hooks) {
     this.domElement = domElement;
     this.hooks = hooks;
 
-    /** @type {'orbit' | 'flight'} */
+    /** @type {'orbit' | 'gods-eye' | 'flight'} */
     this.mode = 'orbit';
+    /** @type {'body' | 'gods-eye'} */
+    this.viewMode = 'body';
 
     // Orbit target parameters (smoothly damped toward `desired*`)
     const initialBody = hooks.getActiveBody();
     const dv = initialBody.defaultView;
 
     this.latRad = dv.lat * DEG2RAD;
-    this.lonRad = dv.lon * DEG2RAD;
+    this.lonRad = dv.lon * DEG2RAD + (initialBody.spinAngleRad || 0);
     this.range = dv.altitude;
     this.tiltRad = dv.tiltDeg * DEG2RAD;
     this.headingRad = dv.headingDeg * DEG2RAD;
@@ -156,7 +178,6 @@ export class FlightController {
     this.desiredTiltRad = this.tiltRad;
     this.desiredHeadingRad = this.headingRad;
 
-    // Canonical Float64 world pose synced every frame
     const initPose = computeOrbitPose(
       initialBody,
       this.latRad,
@@ -168,10 +189,8 @@ export class FlightController {
     this.cameraWorldPos64 = initPose.worldPos64;
     this.cameraQuat = initPose.quaternion;
 
-    // Flight animation state
     this.flight = null;
 
-    // Pointer interaction state
     this._dragging = false;
     this._dragMode = 'pan'; // 'pan' | 'tilt'
     this._pointerDownPos = { x: 0, y: 0 };
@@ -179,6 +198,24 @@ export class FlightController {
     this._movedDistance = 0;
 
     this._bindEvents();
+  }
+
+  _getCurrentAnchor() {
+    return this.viewMode === 'gods-eye' ? GODS_EYE_ANCHOR : this.hooks.getActiveBody();
+  }
+
+  _getMinAltitude(anchor) {
+    if (anchor.id === 'gods-eye') {
+      return this.hooks.getGodsEyeConfig().minAltitude;
+    }
+    return anchor.minAltitude ?? Math.max(2200, anchor.radius * 0.0005);
+  }
+
+  _getMaxAltitude(anchor) {
+    if (anchor.id === 'gods-eye') {
+      return this.hooks.getGodsEyeConfig().maxAltitude;
+    }
+    return 3_200_000_000;
   }
 
   _bindEvents() {
@@ -199,7 +236,6 @@ export class FlightController {
 
     el.addEventListener('pointermove', (e) => {
       if (!this._dragging) {
-        // Hover cursor check for clickable distant planets in the sky
         const ndc = this._eventToNdc(e);
         const hovered = this.hooks.pickDistantBody(ndc);
         el.classList.toggle('planet-hover', hovered !== null);
@@ -211,24 +247,37 @@ export class FlightController {
       this._lastPointer = { x: e.clientX, y: e.clientY };
       this._movedDistance += Math.hypot(dx, dy);
 
-      // Cancel active flight smoothly if the user intentionally grabs the camera
       if (this.mode === 'flight' && this._movedDistance > 8) {
         this._cancelFlightToCurrentPose();
       }
 
-      if (this.mode !== 'orbit') return;
-
-      const body = this.hooks.getActiveBody();
+      if (this.mode !== 'orbit' && this.mode !== 'gods-eye') return;
 
       if (this._dragMode === 'tilt') {
         this.desiredHeadingRad -= dx * 0.0055;
         this.desiredTiltRad = clamp(this.desiredTiltRad - dy * 0.005, 0, 74 * DEG2RAD);
-      } else {
-        // Scale angular pan speed proportionally with altitude so both global orbit and low canyon panning feel crisp
-        const altRatio = clamp(this.range / body.radius, 0.0012, 2.2);
-        const angularScale = (0.0024 * Math.min(altRatio, 1.4)) / Math.max(0.25, Math.cos(this.desiredLatRad * 0.85));
+      } else if (this.mode === 'gods-eye') {
+        // Smooth full-system spherical orbit around the Sun in God's Eye View
+        const cosH = Math.cos(this.headingRad);
+        const sinH = Math.sin(this.headingRad);
+        const dEast = -dx * cosH - dy * sinH;
+        const dNorth = dy * cosH - dx * sinH;
+        const lonScale = 0.0044 / Math.max(0.28, Math.cos(this.desiredLatRad * 0.85));
 
-        // Rotate screen drag into planet-local heading frame
+        this.desiredLatRad = clamp(
+          this.desiredLatRad + dNorth * 0.0042,
+          -86 * DEG2RAD,
+          86 * DEG2RAD
+        );
+        this.desiredLonRad =
+          wrapLonDeg((this.desiredLonRad + dEast * lonScale) * RAD2DEG) * DEG2RAD;
+      } else {
+        const body = this.hooks.getActiveBody();
+        const altRatio = clamp(this.range / body.radius, 0.0012, 2.2);
+        const angularScale =
+          (0.0024 * Math.min(altRatio, 1.4)) /
+          Math.max(0.25, Math.cos(this.desiredLatRad * 0.85));
+
         const cosH = Math.cos(this.headingRad);
         const sinH = Math.sin(this.headingRad);
         const dEast = -dx * cosH - dy * sinH;
@@ -252,7 +301,6 @@ export class FlightController {
         el.releasePointerCapture(e.pointerId);
       }
 
-      // Single click on a distant planet in the sky -> launch interplanetary flight!
       if (this._movedDistance < 6 && e.button === 0) {
         const ndc = this._eventToNdc(e);
         const clickedBody = this.hooks.pickDistantBody(ndc);
@@ -272,10 +320,10 @@ export class FlightController {
         if (this.mode === 'flight') {
           this._cancelFlightToCurrentPose();
         }
-        const body = this.hooks.getActiveBody();
+        const anchor = this._getCurrentAnchor();
         const zoomFactor = Math.exp(clamp(e.deltaY, -240, 240) * 0.00135);
-        const minRange = this._getMinAltitude(body);
-        const maxRange = 3_200_000_000; // Wide enough to view full inner system orbital planes
+        const minRange = this._getMinAltitude(anchor);
+        const maxRange = this._getMaxAltitude(anchor);
         this.desiredRange = clamp(this.desiredRange * zoomFactor, minRange, maxRange);
       },
       { passive: false }
@@ -288,6 +336,8 @@ export class FlightController {
         this.flyToBody(distant);
         return;
       }
+      if (this.viewMode === 'gods-eye') return;
+
       const surface = this.hooks.pickLocalSurface(ndc);
       if (surface) {
         const body = this.hooks.getActiveBody();
@@ -312,22 +362,27 @@ export class FlightController {
     );
   }
 
-  _getMinAltitude(body) {
-    return body.minAltitude ?? Math.max(2200, body.radius * 0.0005);
-  }
-
   /**
-   * Smoothly release an interrupted flight into local orbit mode anchored to the current view.
+   * Release an interrupted flight cleanly into either God's Eye or local orbit mode.
    */
   _cancelFlightToCurrentPose() {
-    const body = this.hooks.getActiveBody();
-    const localPos = sub64(this.cameraWorldPos64, body.position64);
+    const anchor = this._getCurrentAnchor();
+    let localPos = sub64(this.cameraWorldPos64, anchor.position64);
+    if (anchor.tiltQuat) {
+      _tmpInvQuat.copy(anchor.tiltQuat).invert();
+      _tmpVec.set(localPos.x, localPos.y, localPos.z).applyQuaternion(_tmpInvQuat);
+      localPos = { x: _tmpVec.x, y: _tmpVec.y, z: _tmpVec.z };
+    }
     const geo = cartesianToGeodetic(localPos);
 
     this.latRad = clamp(geo.latRad, -86 * DEG2RAD, 86 * DEG2RAD);
     this.lonRad = geo.lonRad;
-    this.range = Math.max(this._getMinAltitude(body), geo.radius - body.radius);
-    this.tiltRad = 12 * DEG2RAD;
+    this.range = clamp(
+      geo.radius - anchor.radius,
+      this._getMinAltitude(anchor),
+      this._getMaxAltitude(anchor)
+    );
+    this.tiltRad = this.viewMode === 'gods-eye' ? 0 : 12 * DEG2RAD;
     this.headingRad = 0;
 
     this.desiredLatRad = this.latRad;
@@ -337,75 +392,168 @@ export class FlightController {
     this.desiredHeadingRad = this.headingRad;
 
     this.flight = null;
-    this.mode = 'orbit';
+    this.mode = this.viewMode === 'gods-eye' ? 'gods-eye' : 'orbit';
   }
 
   /**
-   * Fly seamlessly to a planet's default orbital view.
+   * Compute an attractive inertial arrival longitude facing the sunlit side of `body`
+   * so arriving at a planet after it has moved along its orbit still frames daylight cleanly.
+   */
+  _sunlitArrivalLonRad(body) {
+    if (body.type === 'star') {
+      return body.defaultView.lon * DEG2RAD;
+    }
+    const sun = this.hooks.getBodyById('sun');
+    if (!sun) return body.defaultView.lon * DEG2RAD;
+
+    const toSun = normalize64(sub64(sun.position64, body.position64));
+    _tmpVec.set(toSun.x, toSun.y, toSun.z);
+    if (body.tiltQuat) {
+      _tmpInvQuat.copy(body.tiltQuat).invert();
+      _tmpVec.applyQuaternion(_tmpInvQuat);
+    }
+    const sunLonRad = Math.atan2(_tmpVec.x, _tmpVec.z);
+    // Offset ~18° off sub-solar meridian for dramatic sunlit relief + twilight limb
+    return wrapLonDeg((sunLonRad + 18 * DEG2RAD) * RAD2DEG) * DEG2RAD;
+  }
+
+  /**
+   * Fly seamlessly to a body's default orbital view (tracks moving planets cleanly).
    * @param {string} bodyId
    */
   flyToBody(bodyId) {
     const destBody = this.hooks.getBodyById(bodyId);
     if (!destBody) return;
-    this.flyToSurface(bodyId, destBody.defaultView);
+    const dv = destBody.defaultView;
+    const arrivalInertialLonRad = this._sunlitArrivalLonRad(destBody);
+    this._startFlight({
+      destMode: 'body',
+      destAnchor: destBody,
+      destLatRad: dv.lat * DEG2RAD,
+      destInertialLonRad: arrivalInertialLonRad,
+      destBodyLonRad: null,
+      destRange: dv.altitude,
+      destTiltRad: (dv.tiltDeg ?? 14) * DEG2RAD,
+      destHeadingRad: (dv.headingDeg ?? 0) * DEG2RAD,
+      trackSpin: false,
+    });
   }
 
   /**
-   * Fly seamlessly to any surface location on either the active planet or another planet.
+   * Fly seamlessly to a specific geodetic surface landmark on any body.
    *
    * @param {string} destBodyId
    * @param {{ lat: number, lon: number, altitude: number, tiltDeg?: number, headingDeg?: number }} target
    */
   flyToSurface(destBodyId, target) {
-    const startBody = this.hooks.getActiveBody();
     const destBody = this.hooks.getBodyById(destBodyId);
     if (!destBody) return;
+    const bodyLonRad = target.lon * DEG2RAD;
+    this._startFlight({
+      destMode: 'body',
+      destAnchor: destBody,
+      destLatRad: target.lat * DEG2RAD,
+      destInertialLonRad: wrapLonDeg((bodyLonRad + (destBody.spinAngleRad || 0)) * RAD2DEG) * DEG2RAD,
+      destBodyLonRad: bodyLonRad,
+      destRange: target.altitude,
+      destTiltRad: (target.tiltDeg ?? 18) * DEG2RAD,
+      destHeadingRad: (target.headingDeg ?? 0) * DEG2RAD,
+      trackSpin: true,
+    });
+  }
 
-    const isInterplanetary = startBody.id !== destBody.id;
+  /**
+   * Fly seamlessly to the heliocentric God's Eye overview (or a chosen vantage angle).
+   *
+   * @param {{ lat: number, lon: number, altitude: number, tiltDeg?: number, headingDeg?: number }} [vantage]
+   */
+  flyToGodsEye(vantage) {
+    const cfg = this.hooks.getGodsEyeConfig();
+    const v = vantage || cfg.defaultView;
+    this._startFlight({
+      destMode: 'gods-eye',
+      destAnchor: GODS_EYE_ANCHOR,
+      destLatRad: v.lat * DEG2RAD,
+      destInertialLonRad: v.lon * DEG2RAD,
+      destBodyLonRad: null,
+      destRange: v.altitude,
+      destTiltRad: (v.tiltDeg ?? 0) * DEG2RAD,
+      destHeadingRad: (v.headingDeg ?? 0) * DEG2RAD,
+      trackSpin: false,
+    });
+  }
 
-    // Immediately pre-warm destination planet's root tiles in the background!
-    if (isInterplanetary) {
-      this.hooks.onPrewarmBody(destBody.id);
+  _computeLiveDestPose(f) {
+    const lonRad =
+      f.trackSpin && f.destBodyLonRad !== null
+        ? wrapLonDeg((f.destBodyLonRad + (f.destAnchor.spinAngleRad || 0)) * RAD2DEG) * DEG2RAD
+        : f.destInertialLonRad;
+
+    const pose = computeOrbitPose(
+      f.destAnchor,
+      f.destLatRad,
+      lonRad,
+      f.destRange,
+      f.destTiltRad,
+      f.destHeadingRad,
+      0
+    );
+    return { ...pose, lonRad };
+  }
+
+  _startFlight(spec) {
+    const startAnchor = this._getCurrentAnchor();
+    const destAnchor = spec.destAnchor;
+
+    const isSameBody =
+      this.viewMode === 'body' &&
+      spec.destMode === 'body' &&
+      startAnchor.id === destAnchor.id;
+    const isGodsEyeHop = this.viewMode === 'gods-eye' && spec.destMode === 'gods-eye';
+    const isInterplanetary = !isSameBody && !isGodsEyeHop;
+
+    // Immediately pre-warm destination planet root tiles in the background
+    if (spec.destMode === 'body' && !isSameBody) {
+      this.hooks.onPrewarmBody(destAnchor.id);
     }
 
-    const destLatRad = target.lat * DEG2RAD;
-    const destLonRad = target.lon * DEG2RAD;
-    const destRange = target.altitude;
-    const destTiltRad = (target.tiltDeg ?? 18) * DEG2RAD;
-    const destHeadingRad = (target.headingDeg ?? 0) * DEG2RAD;
+    // Switch immediately into God's Eye mode when departing a planet so Pass 1 shows full system cleanly
+    if (spec.destMode === 'gods-eye' && this.viewMode !== 'gods-eye') {
+      this.viewMode = 'gods-eye';
+      this.hooks.onViewModeChange('gods-eye');
+    }
 
     const startPos64 = { ...this.cameraWorldPos64 };
     const startQuat = this.cameraQuat.clone();
 
-    const destPose = computeOrbitPose(
-      destBody,
-      destLatRad,
-      destLonRad,
-      destRange,
-      destTiltRad,
-      destHeadingRad,
-      0
-    );
-
-    const endPos64 = destPose.worldPos64;
-    const endQuat = destPose.quaternion;
+    const destPose = this._computeLiveDestPose(spec);
+    const initialEndPos64 = destPose.worldPos64;
 
     let p1;
     let p2;
     let duration;
 
     if (isInterplanetary) {
-      const chord = dist64(startPos64, endPos64);
-      const startOutward = normalize64(sub64(startPos64, startBody.position64));
-      const endOutward = normalize64(sub64(endPos64, destBody.position64));
+      const chord = dist64(startPos64, initialEndPos64);
+      const startOutward =
+        startAnchor.radius > 0
+          ? normalize64(sub64(startPos64, startAnchor.position64))
+          : normalize64(sub64(initialEndPos64, startPos64));
+      const endOutward =
+        destAnchor.radius > 0
+          ? normalize64(sub64(initialEndPos64, destAnchor.position64))
+          : normalize64(sub64(initialEndPos64, { x: 0, y: 0, z: 0 }));
 
-      // Lift cleanly out of departure gravity well and swing gracefully into arrival orbit
-      const pullOut = Math.max(startBody.radius * 2.2, chord * 0.22);
-      const pullIn = Math.max(destBody.radius * 2.4, chord * 0.24);
+      const pullOut = Math.max(startAnchor.radius * 2.2, chord * 0.22);
+      const pullIn = Math.max(destAnchor.radius * 2.4, chord * 0.24);
 
-      // Gentle cross-track + slight above-ecliptic arc so orbital paths sweep cinematically below
-      const chordDir = normalize64(sub64(endPos64, startPos64));
-      const sideLift = normalize64(cross64(chordDir, { x: 0, y: 1, z: 0 }));
+      const chordDir = normalize64(sub64(initialEndPos64, startPos64));
+      let sideLift = cross64(chordDir, { x: 0, y: 1, z: 0 });
+      if (len64(sideLift) < 1e-4) {
+        sideLift = { x: 1, y: 0, z: 0 };
+      } else {
+        sideLift = normalize64(sideLift);
+      }
       const eclipticLift = { x: 0, y: chord * 0.045, z: 0 };
 
       p1 = add64(
@@ -413,14 +561,14 @@ export class FlightController {
         eclipticLift
       );
       p2 = add64(
-        add64(add64(endPos64, scale64(endOutward, pullIn)), scale64(sideLift, chord * 0.06)),
+        add64(add64(initialEndPos64, scale64(endOutward, pullIn)), scale64(sideLift, chord * 0.06)),
         eclipticLift
       );
 
-      // Ensure non-solar interplanetary routes curve safely around the Sun
+      // Ensure non-solar routes curve safely around the Sun
       const sunBody = this.hooks.getBodyById('sun');
-      if (sunBody && startBody.id !== 'sun' && destBody.id !== 'sun') {
-        const midPt = cubicBezier64(startPos64, p1, p2, endPos64, 0.5);
+      if (sunBody && startAnchor.id !== 'sun' && destAnchor.id !== 'sun') {
+        const midPt = cubicBezier64(startPos64, p1, p2, initialEndPos64, 0.5);
         const sunClearance = sunBody.radius * 2.35;
         const midDist = dist64(midPt, sunBody.position64);
         if (midDist < sunClearance) {
@@ -434,50 +582,61 @@ export class FlightController {
         }
       }
 
-      // Smoothly scaled duration: ~3.1s Earth<->Moon, ~4.4s Earth<->Mars, ~4.6s Earth<->Sun
-      duration = clamp(2.4 + Math.log10(Math.max(1, chord / 12_000_000)) * 1.25, 2.7, 5.0);
+      duration = clamp(2.4 + Math.log10(Math.max(1, chord / 12_000_000)) * 1.2, 2.5, 4.8);
+    } else if (isGodsEyeHop) {
+      // Smooth spherical swing between God's Eye vantages
+      const startDir = normalize64(startPos64);
+      const endDir = normalize64(initialEndPos64);
+      const peakR = Math.max(len64(startPos64), len64(initialEndPos64), 1_600_000_000);
+      p1 = scale64(normalize64(lerp64(startDir, endDir, 0.33)), peakR);
+      p2 = scale64(normalize64(lerp64(startDir, endDir, 0.67)), peakR);
+      duration = 1.6;
     } else {
-      // Same-planet hop: lift radially along the great-circle midpoint so we never clip the sphere
-      const localStart = sub64(startPos64, destBody.position64);
-      const localEnd = sub64(endPos64, destBody.position64);
+      // Same-planet great-circle landmark hop
+      const localStart = sub64(startPos64, destAnchor.position64);
+      const localEnd = sub64(initialEndPos64, destAnchor.position64);
       const chordLocal = dist64(localStart, localEnd);
 
       const startDir = normalize64(localStart);
       const endDir = normalize64(localEnd);
       const peakAltitude =
-        destBody.radius +
+        destAnchor.radius +
         Math.max(
-          len64(localStart) - destBody.radius,
-          len64(localEnd) - destBody.radius,
+          len64(localStart) - destAnchor.radius,
+          len64(localEnd) - destAnchor.radius,
           chordLocal * 0.42
         );
 
       const midDir1 = normalize64(lerp64(startDir, endDir, 0.33));
       const midDir2 = normalize64(lerp64(startDir, endDir, 0.67));
-      p1 = add64(destBody.position64, scale64(midDir1, peakAltitude));
-      p2 = add64(destBody.position64, scale64(midDir2, peakAltitude));
+      p1 = add64(destAnchor.position64, scale64(midDir1, peakAltitude));
+      p2 = add64(destAnchor.position64, scale64(midDir2, peakAltitude));
 
-      duration = clamp(1.1 + (chordLocal / destBody.radius) * 0.9, 1.1, 2.5);
+      duration = clamp(1.1 + (chordLocal / destAnchor.radius) * 0.9, 1.1, 2.5);
     }
 
     this.flight = {
       isInterplanetary,
-      startBody,
-      destBody,
+      isGodsEyeHop,
+      destMode: spec.destMode,
+      startAnchor,
+      destAnchor,
+      initialStartAnchorPos64: { ...startAnchor.position64 },
+      initialEndPos64,
       startPos64,
       p1,
       p2,
-      endPos64,
       startQuat,
-      endQuat,
-      destLatRad,
-      destLonRad,
-      destRange,
-      destTiltRad,
-      destHeadingRad,
+      destLatRad: spec.destLatRad,
+      destInertialLonRad: spec.destInertialLonRad,
+      destBodyLonRad: spec.destBodyLonRad,
+      destRange: spec.destRange,
+      destTiltRad: spec.destTiltRad,
+      destHeadingRad: spec.destHeadingRad,
+      trackSpin: spec.trackSpin,
       elapsed: 0,
       duration,
-      swappedOrigin: !isInterplanetary,
+      swappedOrigin: isSameBody || spec.destMode === 'gods-eye',
     };
     this.mode = 'flight';
   }
@@ -503,41 +662,55 @@ export class FlightController {
     const rawT = clamp(f.elapsed / f.duration, 0, 1);
     const u = smootherstep(rawT);
 
-    // Position along C2-smooth Float64 Bezier trajectory
-    this.cameraWorldPos64 = cubicBezier64(f.startPos64, f.p1, f.p2, f.endPos64, u);
+    // Recompute live destination pose so flights intercept planets & moons moving at up to 100x speed!
+    const liveDestPose = this._computeLiveDestPose(f);
+    const startDelta = sub64(f.startAnchor.position64, f.initialStartAnchorPos64);
+    const destDelta = sub64(liveDestPose.worldPos64, f.initialEndPos64);
 
-    // Atomic mid-flight floating-origin swap (0-pixel discontinuity!)
-    if (f.isInterplanetary && !f.swappedOrigin && rawT >= 0.45) {
+    const basePos = cubicBezier64(f.startPos64, f.p1, f.p2, f.initialEndPos64, u);
+    this.cameraWorldPos64 = add64(
+      add64(basePos, scale64(startDelta, 1 - u)),
+      scale64(destDelta, u)
+    );
+
+    // Atomic mid-flight floating-origin swap when arriving at a planetary/solar body
+    if (f.destMode === 'body' && !f.swappedOrigin && rawT >= 0.45) {
       f.swappedOrigin = true;
-      this.hooks.onSwitchActiveBody(f.destBody.id);
+      this.viewMode = 'body';
+      this.hooks.onSwitchActiveBody(f.destAnchor.id);
     }
 
     if (f.isInterplanetary) {
-      // Smoothly turn camera gaze from departure planet toward arrival planet, then lock into arrival pose
       const gazeT = smootherstep(clamp((rawT - 0.08) / 0.52, 0, 1));
-      const lookPoint64 = lerp64(f.startBody.position64, f.destBody.position64, gazeT);
+      const lookPoint64 = lerp64(f.startAnchor.position64, f.destAnchor.position64, gazeT);
       const cruiseQuat = lookAtQuat64(
         this.cameraWorldPos64,
         lookPoint64,
         new THREE.Vector3(0, 1, 0)
       );
 
-      // Blend startQuat -> cruiseQuat -> endQuat with smooth envelopes
       const departBlend = smootherstep(clamp(rawT / 0.28, 0, 1));
       const arriveBlend = smootherstep(clamp((rawT - 0.58) / 0.42, 0, 1));
 
       const q = f.startQuat.clone().slerp(cruiseQuat, departBlend);
-      q.slerp(f.endQuat, arriveBlend);
+      q.slerp(liveDestPose.quaternion, arriveBlend);
       this.cameraQuat.copy(q);
+    } else if (f.isGodsEyeHop) {
+      const lookQuat = lookAtQuat64(
+        this.cameraWorldPos64,
+        GODS_EYE_ANCHOR.position64,
+        new THREE.Vector3(0, 1, 0)
+      );
+      const arriveBlend = smootherstep(clamp((rawT - 0.55) / 0.45, 0, 1));
+      this.cameraQuat.copy(lookQuat).slerp(liveDestPose.quaternion, arriveBlend);
     } else {
-      // Same-planet hop: smoothly slerp orientation from departure to landmark framing
-      this.cameraQuat.copy(f.startQuat).slerp(f.endQuat, u);
+      this.cameraQuat.copy(f.startQuat).slerp(liveDestPose.quaternion, u);
     }
 
     if (rawT >= 1) {
-      // Hand off cleanly to orbit controller at exact destination coordinates
+      this.viewMode = f.destMode;
       this.latRad = f.destLatRad;
-      this.lonRad = f.destLonRad;
+      this.lonRad = liveDestPose.lonRad;
       this.range = f.destRange;
       this.tiltRad = f.destTiltRad;
       this.headingRad = f.destHeadingRad;
@@ -548,18 +721,17 @@ export class FlightController {
       this.desiredTiltRad = this.tiltRad;
       this.desiredHeadingRad = this.headingRad;
 
-      this.cameraWorldPos64 = f.endPos64;
-      this.cameraQuat.copy(f.endQuat);
+      this.cameraWorldPos64 = liveDestPose.worldPos64;
+      this.cameraQuat.copy(liveDestPose.quaternion);
       this.flight = null;
-      this.mode = 'orbit';
+      this.mode = f.destMode === 'gods-eye' ? 'gods-eye' : 'orbit';
     }
   }
 
   _updateOrbit(dt) {
-    const body = this.hooks.getActiveBody();
+    const anchor = this._getCurrentAnchor();
     const damp = 1 - Math.exp(-10 * dt);
 
-    // Shortest-arc longitude damping across ±180° dateline
     let dLon = this.desiredLonRad - this.lonRad;
     if (dLon > Math.PI) dLon -= Math.PI * 2;
     if (dLon < -Math.PI) dLon += Math.PI * 2;
@@ -570,14 +742,31 @@ export class FlightController {
     this.tiltRad += (this.desiredTiltRad - this.tiltRad) * damp;
     this.headingRad += (this.desiredHeadingRad - this.headingRad) * damp;
 
-    // Frame surface elevation cleanly when close to high mountains (Everest, Olympus Mons)
+    if (this.viewMode === 'gods-eye') {
+      const pose = computeOrbitPose(
+        GODS_EYE_ANCHOR,
+        this.latRad,
+        this.lonRad,
+        this.range,
+        this.tiltRad,
+        this.headingRad,
+        0
+      );
+      this.cameraWorldPos64 = pose.worldPos64;
+      this.cameraQuat.copy(pose.quaternion);
+      return;
+    }
+
+    // Body-fixed longitude beneath orbit target for smooth terrain framing
+    const targetGeoLonRad =
+      wrapLonDeg((this.lonRad - (anchor.spinAngleRad || 0)) * RAD2DEG) * DEG2RAD;
     const targetElev =
-      this.range < body.radius * 0.4
-        ? Math.max(0, this.hooks.sampleTerrainElevation(this.latRad, this.lonRad))
+      this.range < anchor.radius * 0.4
+        ? Math.max(0, this.hooks.sampleTerrainElevation(this.latRad, targetGeoLonRad))
         : 0;
 
     const pose = computeOrbitPose(
-      body,
+      anchor,
       this.latRad,
       this.lonRad,
       this.range,
@@ -586,27 +775,48 @@ export class FlightController {
       targetElev
     );
 
-    // Surface / corona collision floor so cameras never clip inside terrain or photosphere
-    const camGeo = cartesianToGeodetic(pose.localPos);
+    // Surface / photosphere collision floor in body-fixed coordinates
+    let bodyFixedCam = pose.localPos;
+    if (anchor.orientationQuat) {
+      _tmpInvQuat.copy(anchor.orientationQuat).invert();
+      _tmpVec.set(pose.localPos.x, pose.localPos.y, pose.localPos.z).applyQuaternion(_tmpInvQuat);
+      bodyFixedCam = { x: _tmpVec.x, y: _tmpVec.y, z: _tmpVec.z };
+    }
+    const camGeo = cartesianToGeodetic(bodyFixedCam);
     const camGroundElev = Math.max(
       0,
       this.hooks.sampleTerrainElevation(camGeo.latRad, camGeo.lonRad)
     );
-    const minClearance = body.type === 'star' ? this._getMinAltitude(body) * 0.85 : 1600;
-    const minRadius = body.radius + camGroundElev + minClearance;
+    const minClearance = anchor.type === 'star' ? this._getMinAltitude(anchor) * 0.85 : 1600;
+    const minRadius = anchor.radius + camGroundElev + minClearance;
     if (camGeo.radius < minRadius) {
       const lifted = scale64(normalize64(pose.localPos), minRadius);
-      pose.worldPos64 = add64(body.position64, lifted);
+      pose.worldPos64 = add64(anchor.position64, lifted);
     }
 
     this.cameraWorldPos64 = pose.worldPos64;
     this.cameraQuat.copy(pose.quaternion);
   }
 
-  /** Return current sub-camera geodetic readout relative to active body. */
+  /** Return live geodetic readout (in body-fixed coords for worlds, or ecliptic coords for God's Eye). */
   getTelemetrySnapshot() {
+    if (this.viewMode === 'gods-eye') {
+      const geo = cartesianToGeodetic(this.cameraWorldPos64);
+      return {
+        latDeg: geo.latRad * RAD2DEG,
+        lonDeg: wrapLonDeg(geo.lonRad * RAD2DEG),
+        altitudeMeters: geo.radius,
+        isFlying: this.mode === 'flight',
+      };
+    }
+
     const body = this.hooks.getActiveBody();
-    const localPos = sub64(this.cameraWorldPos64, body.position64);
+    let localPos = sub64(this.cameraWorldPos64, body.position64);
+    if (body.orientationQuat) {
+      _tmpInvQuat.copy(body.orientationQuat).invert();
+      _tmpVec.set(localPos.x, localPos.y, localPos.z).applyQuaternion(_tmpInvQuat);
+      localPos = { x: _tmpVec.x, y: _tmpVec.y, z: _tmpVec.z };
+    }
     const geo = cartesianToGeodetic(localPos);
     return {
       latDeg: geo.latRad * RAD2DEG,

@@ -96,6 +96,9 @@ export class QuadtreeGlobe {
 
     this._frustum = new THREE.Frustum();
     this._projScreen = new THREE.Matrix4();
+    this._groupProjScreen = new THREE.Matrix4();
+    this._invQuat = new THREE.Quaternion();
+    this._camLocal = new THREE.Vector3();
     this._tmpSphere = new THREE.Sphere();
     this._tmpCenter = new THREE.Vector3();
 
@@ -224,11 +227,20 @@ export class QuadtreeGlobe {
    * @param {number} frameCount
    */
   update(localCamera, viewportHeight, frameCount) {
+    if (this.body.orientationQuat) {
+      this.group.quaternion.copy(this.body.orientationQuat);
+    }
+    this.group.updateMatrixWorld(true);
     localCamera.updateMatrixWorld();
-    this._projScreen.multiplyMatrices(localCamera.projectionMatrix, localCamera.matrixWorldInverse);
-    this._frustum.setFromProjectionMatrix(this._projScreen);
 
-    const camPos = localCamera.position;
+    // Transform frustum and camera position into body-fixed space so tilted/spinning
+    // planets cull and refine tiles with zero distortion
+    this._projScreen.multiplyMatrices(localCamera.projectionMatrix, localCamera.matrixWorldInverse);
+    this._groupProjScreen.multiplyMatrices(this._projScreen, this.group.matrixWorld);
+    this._frustum.setFromProjectionMatrix(this._groupProjScreen);
+
+    this._invQuat.copy(this.group.quaternion).invert();
+    const camPos = this._camLocal.copy(localCamera.position).applyQuaternion(this._invQuat);
     const camDist = camPos.length();
     const camDirX = camPos.x / (camDist || 1);
     const camDirY = camPos.y / (camDist || 1);

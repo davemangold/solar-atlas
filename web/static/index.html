@@ -16,6 +16,9 @@
   <body>
     <div id="viewport"></div>
 
+    <!-- Projected clickable labels shown in God's Eye View -->
+    <div id="space-labels" class="space-labels" aria-hidden="true"></div>
+
     <!-- Decoupled Minimal HUD Overlay -->
     <div id="hud">
       <div class="hud-top-left">
@@ -24,8 +27,8 @@
           <span class="brand-title">SOLAR ATLAS</span>
           <span id="flight-badge" class="flight-badge hidden">IN TRANSIT</span>
         </div>
-        <div id="planet-bar" class="planet-bar" role="group" aria-label="Planetary bodies"></div>
-        <div id="landmark-bar" class="landmark-bar" role="group" aria-label="Surface landmarks"></div>
+        <div id="planet-bar" class="planet-bar" role="group" aria-label="Preset view locations"></div>
+        <div id="landmark-bar" class="landmark-bar" role="group" aria-label="Surface landmarks and vantages"></div>
       </div>
 
       <div class="hud-top-right">
@@ -49,7 +52,7 @@
             <input id="ambient-slider" type="range" min="0.05" max="0.95" step="0.05" value="0.44" />
           </div>
 
-          <div class="control-group">
+          <div id="layer-group" class="control-group">
             <div class="control-header">
               <label id="layer-label" for="layer-select">Surface Layer</label>
             </div>
@@ -75,7 +78,7 @@
           <span class="sep">|</span>
           <span id="tel-coords">0.00°, 0.00°</span>
           <span class="sep">|</span>
-          <span id="tel-alt">ALT 14,000 km</span>
+          <span id="tel-alt">ALT 14,500 km</span>
           <span class="sep">|</span>
           <span id="tel-tiles">TILES 0 (z0)</span>
           <span class="sep">|</span>
@@ -84,8 +87,45 @@
       </div>
 
       <div class="hud-bottom-right">
+        <div id="sim-panel" class="sim-panel" role="group" aria-label="Solar system physics simulation">
+          <div class="sim-row">
+            <button id="play-toggle" class="play-btn" type="button" title="Play / Pause orbital and rotational physics (Space)">
+              <span id="play-icon" class="play-icon">▶</span>
+              <span id="play-label">Play</span>
+            </button>
+
+            <div class="speed-control">
+              <span class="speed-bound mono">0.01×</span>
+              <input
+                id="speed-slider"
+                type="range"
+                min="-2"
+                max="2"
+                step="0.02"
+                value="0"
+                aria-label="Simulation speed from 0.01x to 100x"
+              />
+              <span class="speed-bound mono">100×</span>
+            </div>
+
+            <button
+              id="speed-reset"
+              class="speed-pill mono"
+              type="button"
+              title="Click to reset speed to 1× (10s Earth rotation, 3600s Earth orbit)"
+            >
+              1×
+            </button>
+          </div>
+
+          <div class="sim-meta mono">
+            <span id="sim-rates">Earth rot 10s · orbit 60m</span>
+            <span id="sim-clock">DAY 0.0</span>
+          </div>
+        </div>
+
         <div class="hint-pill">
-          Drag: Orbit · Right/Shift+Drag: Tilt · Scroll: Zoom · Click any body in sky · 1–4: Fly
+          Drag: Orbit · Scroll: Zoom · Space: Play · [ / ]: Speed · 1–4: Bodies · G: God's Eye
         </div>
       </div>
     </div>
