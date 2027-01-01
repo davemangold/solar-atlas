@@ -163,7 +163,7 @@ export const BODIES = [
     atmosphere: null,
     rings: null,
     polarCaps: null,
-    defaultView: { lat: 16, lon: -38, altitude: 170_000_000, tiltDeg: 14, headingDeg: 0 },
+    defaultView: { lat: 8, lon: -38, altitude: 170_000_000, tiltDeg: 0, headingDeg: 0 },
     imageryLayers: [
       { id: 'solar-photosphere', label: 'Photosphere (Visible)', solarMode: 0 },
       { id: 'solar-halpha', label: 'Chromosphere (H-Alpha)', solarMode: 1 },
@@ -215,7 +215,7 @@ export const BODIES = [
     atmosphere: null,
     rings: null,
     polarCaps: null,
-    defaultView: { lat: 18, lon: 25, altitude: 6_200_000, tiltDeg: 14, headingDeg: 0 },
+    defaultView: { lat: 8, lon: 25, altitude: 6_200_000, tiltDeg: 0, headingDeg: 0 },
     imageryLayers: [
       {
         id: 'msgr-enhanced',
@@ -299,7 +299,7 @@ export const BODIES = [
     },
     rings: null,
     polarCaps: null,
-    defaultView: { lat: 22, lon: 10, altitude: 14_000_000, tiltDeg: 14, headingDeg: 0 },
+    defaultView: { lat: 8, lon: 10, altitude: 14_000_000, tiltDeg: 0, headingDeg: 0 },
     imageryLayers: [
       {
         id: 'venus-magellan-color',
@@ -382,7 +382,7 @@ export const BODIES = [
     atmosphere: { color: '#5ab6ff', intensity: 1.05, power: 2.1, scale: 1.052 },
     rings: null,
     polarCaps: { northColor: '#d9e5f0', southColor: '#e8eff7' },
-    defaultView: { lat: 24, lon: -28, altitude: 14_500_000, tiltDeg: 14, headingDeg: 0 },
+    defaultView: { lat: 8, lon: -27, altitude: 14_500_000, tiltDeg: 0, headingDeg: 0 },
     imageryLayers: [
       {
         id: 'esri-imagery',
@@ -449,7 +449,7 @@ export const BODIES = [
     atmosphere: { color: '#a8bdd8', intensity: 0.22, power: 3.2, scale: 1.022 },
     rings: null,
     polarCaps: null,
-    defaultView: { lat: 8, lon: -10, altitude: 4_600_000, tiltDeg: 12, headingDeg: 0 },
+    defaultView: { lat: 8, lon: -10, altitude: 4_600_000, tiltDeg: 0, headingDeg: 0 },
     imageryLayers: [
       {
         id: 'lro-wac',
@@ -519,7 +519,7 @@ export const BODIES = [
     atmosphere: { color: '#f09b68', intensity: 0.72, power: 2.4, scale: 1.044 },
     rings: null,
     polarCaps: null,
-    defaultView: { lat: 8, lon: -42, altitude: 8_800_000, tiltDeg: 14, headingDeg: 0 },
+    defaultView: { lat: 8, lon: -42, altitude: 8_800_000, tiltDeg: 0, headingDeg: 0 },
     imageryLayers: [
       {
         id: 'viking-color',
@@ -586,7 +586,7 @@ export const BODIES = [
     atmosphere: null,
     rings: null,
     polarCaps: null,
-    defaultView: { lat: 12, lon: -30, altitude: 28_000, tiltDeg: 14, headingDeg: 0 },
+    defaultView: { lat: 8, lon: -30, altitude: 28_000, tiltDeg: 0, headingDeg: 0 },
     imageryLayers: [
       {
         id: 'phobos-mex',
@@ -655,7 +655,7 @@ export const BODIES = [
     atmosphere: null,
     rings: null,
     polarCaps: null,
-    defaultView: { lat: 18, lon: -120, altitude: 1_250_000, tiltDeg: 14, headingDeg: 0 },
+    defaultView: { lat: 8, lon: -120, altitude: 1_250_000, tiltDeg: 0, headingDeg: 0 },
     imageryLayers: [
       {
         id: 'ceres-dawn-map',
@@ -725,7 +725,7 @@ export const BODIES = [
     atmosphere: { color: '#e8c496', intensity: 0.62, power: 2.5, scale: 1.036 },
     rings: null,
     polarCaps: null,
-    defaultView: { lat: -14, lon: -20, altitude: 165_000_000, tiltDeg: 12, headingDeg: 0 },
+    defaultView: { lat: 8, lon: -20, altitude: 165_000_000, tiltDeg: 0, headingDeg: 0 },
     imageryLayers: [
       {
         id: 'jupiter-cassini',
@@ -775,7 +775,7 @@ export const BODIES = [
     atmosphere: { color: '#ffe078', intensity: 0.25, power: 3.0, scale: 1.024 },
     rings: null,
     polarCaps: null,
-    defaultView: { lat: 12, lon: -45, altitude: 4_800_000, tiltDeg: 14, headingDeg: 0 },
+    defaultView: { lat: 8, lon: -45, altitude: 4_800_000, tiltDeg: 0, headingDeg: 0 },
     imageryLayers: [
       {
         id: 'io-galileo-voyager',
@@ -833,7 +833,7 @@ export const BODIES = [
     atmosphere: { color: '#b8d8f5', intensity: 0.28, power: 3.0, scale: 1.025 },
     rings: null,
     polarCaps: null,
-    defaultView: { lat: 10, lon: -85, altitude: 4_200_000, tiltDeg: 14, headingDeg: 0 },
+    defaultView: { lat: 8, lon: -85, altitude: 4_200_000, tiltDeg: 0, headingDeg: 0 },
     imageryLayers: [
       {
         id: 'europa-color-blend',
@@ -891,7 +891,7 @@ export const BODIES = [
     atmosphere: { color: '#b4c6dc', intensity: 0.2, power: 3.1, scale: 1.022 },
     rings: null,
     polarCaps: null,
-    defaultView: { lat: 16, lon: -120, altitude: 6_800_000, tiltDeg: 14, headingDeg: 0 },
+    defaultView: { lat: 8, lon: -120, altitude: 6_800_000, tiltDeg: 0, headingDeg: 0 },
     imageryLayers: [
       {
         id: 'ganymede-color',
@@ -949,7 +949,7 @@ export const BODIES = [
     atmosphere: null,
     rings: null,
     polarCaps: null,
-    defaultView: { lat: 14, lon: -56, altitude: 6_200_000, tiltDeg: 14, headingDeg: 0 },
+    defaultView: { lat: 8, lon: -56, altitude: 6_200_000, tiltDeg: 0, headingDeg: 0 },
     imageryLayers: [
       {
         id: 'callisto-voyager',
@@ -1009,7 +1009,7 @@ export const BODIES = [
       opacity: 0.96,
     },
     polarCaps: null,
-    defaultView: { lat: 24, lon: -32, altitude: 175_000_000, tiltDeg: 16, headingDeg: 0 },
+    defaultView: { lat: 8, lon: -32, altitude: 175_000_000, tiltDeg: 0, headingDeg: 0 },
     imageryLayers: [
       {
         id: 'saturn-cassini',
@@ -1060,7 +1060,7 @@ export const BODIES = [
     atmosphere: { color: '#c4e6ff', intensity: 0.35, power: 2.8, scale: 1.035 },
     rings: null,
     polarCaps: null,
-    defaultView: { lat: -35, lon: 15, altitude: 720_000, tiltDeg: 18, headingDeg: 0 },
+    defaultView: { lat: 8, lon: 15, altitude: 720_000, tiltDeg: 0, headingDeg: 0 },
     imageryLayers: [
       {
         id: 'enceladus-color',
@@ -1125,7 +1125,7 @@ export const BODIES = [
     atmosphere: { color: '#f2a944', intensity: 1.22, power: 1.85, scale: 1.072 },
     rings: null,
     polarCaps: null,
-    defaultView: { lat: 24, lon: -65, altitude: 6_800_000, tiltDeg: 14, headingDeg: 0 },
+    defaultView: { lat: 8, lon: -65, altitude: 6_800_000, tiltDeg: 0, headingDeg: 0 },
     imageryLayers: [
       {
         id: 'titan-vims',
@@ -1183,7 +1183,7 @@ export const BODIES = [
     atmosphere: null,
     rings: null,
     polarCaps: null,
-    defaultView: { lat: 6, lon: -85, altitude: 2_100_000, tiltDeg: 14, headingDeg: 0 },
+    defaultView: { lat: 8, lon: -85, altitude: 2_100_000, tiltDeg: 0, headingDeg: 0 },
     imageryLayers: [
       {
         id: 'iapetus-cassini',
@@ -1246,7 +1246,7 @@ export const BODIES = [
       opacity: 0.44,
     },
     polarCaps: null,
-    defaultView: { lat: 24, lon: -35, altitude: 72_000_000, tiltDeg: 14, headingDeg: 0 },
+    defaultView: { lat: 8, lon: -35, altitude: 72_000_000, tiltDeg: 0, headingDeg: 0 },
     imageryLayers: [
       {
         id: 'uranus-global',
@@ -1295,7 +1295,7 @@ export const BODIES = [
     atmosphere: null,
     rings: null,
     polarCaps: null,
-    defaultView: { lat: -22, lon: 25, altitude: 2_200_000, tiltDeg: 14, headingDeg: 0 },
+    defaultView: { lat: 8, lon: 25, altitude: 2_200_000, tiltDeg: 0, headingDeg: 0 },
     imageryLayers: [
       {
         id: 'titania-voyager',
@@ -1355,7 +1355,7 @@ export const BODIES = [
       opacity: 0.24,
     },
     polarCaps: null,
-    defaultView: { lat: -16, lon: -20, altitude: 68_000_000, tiltDeg: 14, headingDeg: 0 },
+    defaultView: { lat: 8, lon: -20, altitude: 68_000_000, tiltDeg: 0, headingDeg: 0 },
     imageryLayers: [
       {
         id: 'neptune-global',
@@ -1405,7 +1405,7 @@ export const BODIES = [
     atmosphere: { color: '#b2d4f0', intensity: 0.34, power: 2.8, scale: 1.032 },
     rings: null,
     polarCaps: null,
-    defaultView: { lat: -18, lon: 18, altitude: 3_800_000, tiltDeg: 14, headingDeg: 0 },
+    defaultView: { lat: 8, lon: 18, altitude: 3_800_000, tiltDeg: 0, headingDeg: 0 },
     imageryLayers: [
       {
         id: 'triton-voyager',
@@ -1460,7 +1460,7 @@ export const BODIES = [
     atmosphere: { color: '#9ac6f0', intensity: 0.42, power: 2.6, scale: 1.04 },
     rings: null,
     polarCaps: null,
-    defaultView: { lat: 14, lon: 175, altitude: 3_400_000, tiltDeg: 14, headingDeg: 0 },
+    defaultView: { lat: 8, lon: 175, altitude: 3_400_000, tiltDeg: 0, headingDeg: 0 },
     imageryLayers: [
       {
         id: 'pluto-newhorizons',
@@ -1533,7 +1533,7 @@ export const BODIES = [
       dustColor: '#ffe4b5',
     },
     polarCaps: null,
-    defaultView: { lat: 18, lon: -42, altitude: 26_000, tiltDeg: 18, headingDeg: 0 },
+    defaultView: { lat: 8, lon: -42, altitude: 26_000, tiltDeg: 0, headingDeg: 0 },
     imageryLayers: [
       { id: 'halley-nucleus', label: 'Nucleus & Active Coma (Giotto)' },
       { id: 'halley-enhanced', label: 'Enhanced Outgassing Plume' },
@@ -1590,7 +1590,7 @@ export const BODIES = [
       dustColor: '#f5ddb2',
     },
     polarCaps: null,
-    defaultView: { lat: 22, lon: -32, altitude: 11_000, tiltDeg: 20, headingDeg: 0 },
+    defaultView: { lat: 8, lon: -32, altitude: 11_000, tiltDeg: 0, headingDeg: 0 },
     imageryLayers: [
       { id: '67p-rosetta', label: 'Bilobed Nucleus (Rosetta)' },
       { id: '67p-plume', label: 'Enhanced Dust & Gas Jets' },
@@ -1647,7 +1647,7 @@ export const BODIES = [
       dustColor: '#ffebc2',
     },
     polarCaps: null,
-    defaultView: { lat: 18, lon: -38, altitude: 135_000, tiltDeg: 18, headingDeg: 0 },
+    defaultView: { lat: 8, lon: -38, altitude: 135_000, tiltDeg: 0, headingDeg: 0 },
     imageryLayers: [
       { id: 'halebopp-nucleus', label: 'Active Nucleus & Great Coma' },
       { id: 'halebopp-enhanced', label: 'Enhanced Twin Tails' },

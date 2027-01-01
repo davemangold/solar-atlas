@@ -6,8 +6,10 @@ import {
   cross64,
   DEG2RAD,
   dist64,
+  dot64,
   geodeticENU,
   geodeticToCartesian,
+  geodeticToUnit,
   len64,
   lerp64,
   normalize64,
@@ -28,23 +30,35 @@ const SYSTEM_ANCHOR = {
   spinAngleRad: 0,
 };
 
+const ECLIPTIC_UP_64 = { x: 0, y: 1, z: 0 };
+const ECLIPTIC_UP_3 = new THREE.Vector3(0, 1, 0);
+const IDENTITY_QUAT = new THREE.Quaternion();
+
 const _tmpVec = new THREE.Vector3();
+const _tmpVecA = new THREE.Vector3();
+const _tmpVecB = new THREE.Vector3();
 const _tmpInvQuat = new THREE.Quaternion();
+const _tmpDeltaQuat = new THREE.Quaternion();
+const _tmpSlerpQuat = new THREE.Quaternion();
 
 /**
  * Compute exact camera world position (Float64) and orientation (Quaternion)
- * from local orbit parameters (lat, inertialLon, range, tilt, heading) around
- * an anchor body or the heliocentric System origin.
+ * from ecliptic-frame orbit parameters (latRad, lonRad, range, tiltRad, headingRad)
+ * around an anchor body or the heliocentric System origin.
  *
- * Uses the body's inertial axial tilt quaternion (`anchor.tiltQuat`) so the camera
- * orbits cleanly around true tilted geographic poles while the planet spins beneath it.
+ * Operating in the canonical Solar System Ecliptic frame (+Y = Ecliptic North,
+ * XZ = average solar plane) ensures that whenever `headingRad === 0`, the camera's
+ * right axis satisfies `camX.y === 0` and the average solar plane stays strictly
+ * horizontal across the viewport—making axial tilts (Earth 23.4°, Saturn 26.7°,
+ * Pluto 57.5°, Uranus 97.8°) and ring inclinations visually faithful and eliminating
+ * sideways camera roll during transitions.
  *
  * @param {any} anchor
- * @param {number} latRad
- * @param {number} lonRad         // inertial equatorial longitude (radians)
+ * @param {number} latRad         // ecliptic latitude around anchor (radians)
+ * @param {number} lonRad         // ecliptic longitude around anchor (radians)
  * @param {number} range          // meters from target point on mean surface (or origin if radius == 0)
- * @param {number} tiltRad        // 0 = straight down, ~1.28 rad (~73°) = grazing horizon
- * @param {number} headingRad     // 0 = North up, +pi/2 = East up
+ * @param {number} tiltRad        // 0 = centered on anchor, ~1.28 rad (~73°) = grazing horizon
+ * @param {number} headingRad     // 0 = Ecliptic North up (solar plane strictly horizontal)
  * @param {number} surfaceElev    // optional surface elevation offset in meters
  */
 export function computeOrbitPose(anchor, latRad, lonRad, range, tiltRad, headingRad, surfaceElev = 0) {
@@ -75,14 +89,14 @@ export function computeOrbitPose(anchor, latRad, lonRad, range, tiltRad, heading
     z: up.z * sinT + fwdHoriz.z * cosT,
   };
 
-  // Camera +X = camY x camZ (right-handed)
+  // Camera +X = camY x camZ (right-handed; strictly horizontal in solar plane when headingRad == 0)
   const camX = normalize64(cross64(camY, camZ));
 
   const targetLocal =
     anchor.radius > 0
       ? geodeticToCartesian(latRad, lonRad, anchor.radius + surfaceElev)
       : { x: 0, y: 0, z: 0 };
-  let localPos = add64(targetLocal, scale64(camZ, range));
+  const localPos = add64(targetLocal, scale64(camZ, range));
 
   const basis = new THREE.Matrix4().makeBasis(
     new THREE.Vector3(camX.x, camX.y, camX.z),
@@ -90,12 +104,6 @@ export function computeOrbitPose(anchor, latRad, lonRad, range, tiltRad, heading
     new THREE.Vector3(camZ.x, camZ.y, camZ.z)
   );
   const quaternion = new THREE.Quaternion().setFromRotationMatrix(basis);
-
-  if (anchor.tiltQuat) {
-    _tmpVec.set(localPos.x, localPos.y, localPos.z).applyQuaternion(anchor.tiltQuat);
-    localPos = { x: _tmpVec.x, y: _tmpVec.y, z: _tmpVec.z };
-    quaternion.premultiply(anchor.tiltQuat);
-  }
 
   const worldPos64 = add64(anchor.position64, localPos);
   return { worldPos64, localPos, quaternion };
@@ -120,10 +128,82 @@ function cubicBezier64(p0, p1, p2, p3, t) {
 }
 
 /**
- * Build a lookAt quaternion in Three.js from Float64 eye and target positions.
+ * Rotate a Float64 unit vector `v` around unit axis `axis` by `angleRad` (Rodrigues' formula).
+ */
+function rotateAxisAngle64(v, axis, angleRad) {
+  const cosA = Math.cos(angleRad);
+  const sinA = Math.sin(angleRad);
+  const kCrossV = cross64(axis, v);
+  const kDotV = dot64(axis, v);
+  return {
+    x: v.x * cosA + kCrossV.x * sinA + axis.x * kDotV * (1 - cosA),
+    y: v.y * cosA + kCrossV.y * sinA + axis.y * kDotV * (1 - cosA),
+    z: v.z * cosA + kCrossV.z * sinA + axis.z * kDotV * (1 - cosA),
+  };
+}
+
+/**
+ * Compute closest point on line segment A->B to point C in Float64, returning { point, t }.
+ */
+function closestPointOnSegment64(a, b, c) {
+  const ab = sub64(b, a);
+  const abLenSq = ab.x * ab.x + ab.y * ab.y + ab.z * ab.z;
+  if (abLenSq < 1e-9) {
+    return { point: { x: a.x, y: a.y, z: a.z }, t: 0 };
+  }
+  const ac = sub64(c, a);
+  const t = clamp((ac.x * ab.x + ac.y * ab.y + ac.z * ab.z) / abLenSq, 0, 1);
+  return {
+    point: { x: a.x + ab.x * t, y: a.y + ab.y * t, z: a.z + ab.z * t },
+    t,
+  };
+}
+
+/**
+ * Sample a smooth Catmull-Rom spline through Float64 waypoints at normalized parameter u in [0, 1].
+ */
+function sampleCatmullRom64(waypoints, u) {
+  const segCount = waypoints.length - 1;
+  if (segCount <= 0) return { ...waypoints[0] };
+  const clampedU = clamp(u, 0, 1);
+  if (clampedU <= 0) return { ...waypoints[0] };
+  if (clampedU >= 1) return { ...waypoints[segCount] };
+
+  const scaled = clampedU * segCount;
+  const idx = Math.min(segCount - 1, Math.floor(scaled));
+  const t = scaled - idx;
+  const t2 = t * t;
+  const t3 = t2 * t;
+
+  const p0 = waypoints[Math.max(0, idx - 1)];
+  const p1 = waypoints[idx];
+  const p2 = waypoints[idx + 1];
+  const p3 = waypoints[Math.min(segCount, idx + 2)];
+
+  const interp = (v0, v1, v2, v3) =>
+    0.5 *
+    (2 * v1 +
+      (-v0 + v2) * t +
+      (2 * v0 - 5 * v1 + 4 * v2 - v3) * t2 +
+      (-v0 + 3 * v1 - 3 * v2 + v3) * t3);
+
+  return {
+    x: interp(p0.x, p1.x, p2.x, p3.x),
+    y: interp(p0.y, p1.y, p2.y, p3.y),
+    z: interp(p0.z, p1.z, p2.z, p3.z),
+  };
+}
+
+/**
+ * Build a lookAt quaternion in Three.js from Float64 eye and target positions,
+ * keeping `upVec3` (Ecliptic North) upright whenever sightline is non-polar.
  */
 function lookAtQuat64(eye64, target64, upVec3) {
-  const dir = normalize64(sub64(eye64, target64)); // +Z away from target
+  const diff = sub64(eye64, target64);
+  if (len64(diff) < 1e-3) {
+    return new THREE.Quaternion();
+  }
+  const dir = normalize64(diff); // +Z away from target
   const zAxis = new THREE.Vector3(dir.x, dir.y, dir.z);
   let xAxis = new THREE.Vector3().crossVectors(upVec3, zAxis);
   if (xAxis.lengthSq() < 1e-6) {
@@ -136,13 +216,50 @@ function lookAtQuat64(eye64, target64, upVec3) {
 }
 
 /**
- * Unified Planetary Orbit, System Overview, and Moving-Target Interplanetary Flight Controller.
+ * Hard minimum keep-out radius around a celestial body (never penetrable even on arrival/departure).
+ */
+function getHardBodyRadius(body) {
+  if (!body || !body.radius) return 0;
+  if (body.type === 'star') {
+    const minAlt = body.minAltitude ?? 14_000_000;
+    return body.radius + Math.max(body.radius * 0.14, minAlt * 0.8);
+  }
+  if (body.type === 'comet') {
+    // Sculpted irregular comet lobes (Halley peanut / 67P bilobed) extend up to ~1.60 * radius
+    return body.radius * 1.68;
+  }
+  const clearance = Math.min(1600, Math.max(180, body.radius * 0.14));
+  const demPad = body.dem ? Math.min(body.radius * 0.15, Math.max(0, body.dem.maxElevation) * 3.5) : 0;
+  return body.radius + Math.max(clearance, demPad);
+}
+
+/**
+ * Generous transit clearance radius around a body during flight so trajectories gracefully
+ * clear atmospheres, the Sun's volumetric corona, planetary rings, and comet nuclei.
+ */
+function getTransitBodyRadius(body) {
+  if (!body || !body.radius) return 0;
+  if (body.type === 'star') {
+    return body.radius * 2.25; // Clears the entire 1.9x volumetric corona + prominences
+  }
+  if (body.rings) {
+    return body.radius * (body.rings.outerScale + 0.25); // Clears full planetary ring disk
+  }
+  if (body.type === 'comet') {
+    return Math.max(body.radius * 2.4, 35_000);
+  }
+  return body.radius * 1.45;
+}
+
+/**
+ * Unified Planetary Orbit, System Overview, and Collision-Free Interplanetary Flight Controller.
  */
 export class FlightController {
   /**
    * @param {HTMLElement} domElement
    * @param {{
    *   getActiveBody: () => import('../config/bodies.js').BodyConfig,
+   *   getAllBodies: () => import('../config/bodies.js').BodyConfig[],
    *   getBodyById: (id: string) => import('../config/bodies.js').BodyConfig | undefined,
    *   getSystemViewConfig: () => any,
    *   sampleTerrainElevation: (latRad: number, lonRad: number) => number,
@@ -162,15 +279,15 @@ export class FlightController {
     /** @type {'body' | 'system'} */
     this.viewMode = 'body';
 
-    // Orbit target parameters (smoothly damped toward `desired*`)
+    // Orbit target parameters in Ecliptic frame (heading = 0 keeps average solar plane horizontal)
     const initialBody = hooks.getActiveBody();
     const dv = initialBody.defaultView;
 
     this.latRad = dv.lat * DEG2RAD;
-    this.lonRad = dv.lon * DEG2RAD + (initialBody.spinAngleRad || 0);
+    this.lonRad = this._sunlitArrivalLonRad(initialBody);
     this.range = dv.altitude;
-    this.tiltRad = dv.tiltDeg * DEG2RAD;
-    this.headingRad = dv.headingDeg * DEG2RAD;
+    this.tiltRad = (dv.tiltDeg ?? 0) * DEG2RAD;
+    this.headingRad = (dv.headingDeg ?? 0) * DEG2RAD;
 
     this.desiredLatRad = this.latRad;
     this.desiredLonRad = this.lonRad;
@@ -363,16 +480,11 @@ export class FlightController {
   }
 
   /**
-   * Release an interrupted flight cleanly into either System or local orbit mode.
+   * Release an interrupted flight cleanly into either System or ecliptic-level local orbit mode.
    */
   _cancelFlightToCurrentPose() {
     const anchor = this._getCurrentAnchor();
-    let localPos = sub64(this.cameraWorldPos64, anchor.position64);
-    if (anchor.tiltQuat) {
-      _tmpInvQuat.copy(anchor.tiltQuat).invert();
-      _tmpVec.set(localPos.x, localPos.y, localPos.z).applyQuaternion(_tmpInvQuat);
-      localPos = { x: _tmpVec.x, y: _tmpVec.y, z: _tmpVec.z };
-    }
+    const localPos = sub64(this.cameraWorldPos64, anchor.position64);
     const geo = cartesianToGeodetic(localPos);
 
     this.latRad = clamp(geo.latRad, -86 * DEG2RAD, 86 * DEG2RAD);
@@ -382,7 +494,7 @@ export class FlightController {
       this._getMinAltitude(anchor),
       this._getMaxAltitude(anchor)
     );
-    this.tiltRad = this.viewMode === 'system' ? 0 : 12 * DEG2RAD;
+    this.tiltRad = 0;
     this.headingRad = 0;
 
     this.desiredLatRad = this.latRad;
@@ -396,8 +508,8 @@ export class FlightController {
   }
 
   /**
-   * Compute an attractive inertial arrival longitude facing the sunlit side of `body`
-   * so arriving at a planet after it has moved along its orbit still frames daylight cleanly.
+   * Compute an attractive sunlit ecliptic arrival longitude facing the sunlit face of `body`
+   * (offset ~18° off the sub-solar meridian for rich daylight relief + twilight limb).
    */
   _sunlitArrivalLonRad(body) {
     if (body.type === 'star') {
@@ -407,40 +519,37 @@ export class FlightController {
     if (!sun) return body.defaultView.lon * DEG2RAD;
 
     const toSun = normalize64(sub64(sun.position64, body.position64));
-    _tmpVec.set(toSun.x, toSun.y, toSun.z);
-    if (body.tiltQuat) {
-      _tmpInvQuat.copy(body.tiltQuat).invert();
-      _tmpVec.applyQuaternion(_tmpInvQuat);
-    }
-    const sunLonRad = Math.atan2(_tmpVec.x, _tmpVec.z);
-    // Offset ~18° off sub-solar meridian for dramatic sunlit relief + twilight limb
+    const sunLonRad = Math.atan2(toSun.x, toSun.z);
     return wrapLonDeg((sunLonRad + 18 * DEG2RAD) * RAD2DEG) * DEG2RAD;
   }
 
   /**
-   * Fly seamlessly to a body's default orbital view (tracks moving planets cleanly).
+   * Fly seamlessly to a body's default orbital view with the average solar plane strictly
+   * horizontal in the viewport (`heading = 0`, `tilt = 0`, ecliptic-level camera frame).
    * @param {string} bodyId
    */
   flyToBody(bodyId) {
     const destBody = this.hooks.getBodyById(bodyId);
     if (!destBody) return;
     const dv = destBody.defaultView;
-    const arrivalInertialLonRad = this._sunlitArrivalLonRad(destBody);
+    const arrivalEclLonRad = this._sunlitArrivalLonRad(destBody);
     this._startFlight({
       destMode: 'body',
       destAnchor: destBody,
-      destLatRad: dv.lat * DEG2RAD,
-      destInertialLonRad: arrivalInertialLonRad,
-      destBodyLonRad: null,
+      destLatRad: (dv.lat ?? 8) * DEG2RAD,
+      destEclLonRad: arrivalEclLonRad,
+      destBodyUnit: null,
       destRange: dv.altitude,
-      destTiltRad: (dv.tiltDeg ?? 14) * DEG2RAD,
+      destTiltRad: (dv.tiltDeg ?? 0) * DEG2RAD,
       destHeadingRad: (dv.headingDeg ?? 0) * DEG2RAD,
       trackSpin: false,
     });
   }
 
   /**
-   * Fly seamlessly to a specific geodetic surface landmark on any body.
+   * Fly seamlessly to a specific body-fixed geodetic surface landmark on any body.
+   * Converts body-fixed (lat, lon) through the body's live orientation quaternion so
+   * tilted and spinning worlds are tracked accurately.
    *
    * @param {string} destBodyId
    * @param {{ lat: number, lon: number, altitude: number, tiltDeg?: number, headingDeg?: number }} target
@@ -448,13 +557,14 @@ export class FlightController {
   flyToSurface(destBodyId, target) {
     const destBody = this.hooks.getBodyById(destBodyId);
     if (!destBody) return;
-    const bodyLonRad = target.lon * DEG2RAD;
+    const bodyUnit = geodeticToUnit(target.lat * DEG2RAD, target.lon * DEG2RAD);
+    const ecl = this._bodyUnitToEclipticSpherical(destBody, bodyUnit);
     this._startFlight({
       destMode: 'body',
       destAnchor: destBody,
-      destLatRad: target.lat * DEG2RAD,
-      destInertialLonRad: wrapLonDeg((bodyLonRad + (destBody.spinAngleRad || 0)) * RAD2DEG) * DEG2RAD,
-      destBodyLonRad: bodyLonRad,
+      destLatRad: ecl.latRad,
+      destEclLonRad: ecl.lonRad,
+      destBodyUnit: bodyUnit,
       destRange: target.altitude,
       destTiltRad: (target.tiltDeg ?? 18) * DEG2RAD,
       destHeadingRad: (target.headingDeg ?? 0) * DEG2RAD,
@@ -474,8 +584,8 @@ export class FlightController {
       destMode: 'system',
       destAnchor: SYSTEM_ANCHOR,
       destLatRad: v.lat * DEG2RAD,
-      destInertialLonRad: v.lon * DEG2RAD,
-      destBodyLonRad: null,
+      destEclLonRad: v.lon * DEG2RAD,
+      destBodyUnit: null,
       destRange: v.altitude,
       destTiltRad: (v.tiltDeg ?? 0) * DEG2RAD,
       destHeadingRad: (v.headingDeg ?? 0) * DEG2RAD,
@@ -483,22 +593,331 @@ export class FlightController {
     });
   }
 
+  /** Transform a body-fixed unit vector into clamped ecliptic spherical (latRad, lonRad). */
+  _bodyUnitToEclipticSpherical(body, bodyUnit) {
+    _tmpVec.set(bodyUnit.x, bodyUnit.y, bodyUnit.z);
+    if (body.orientationQuat) {
+      _tmpVec.applyQuaternion(body.orientationQuat);
+    }
+    const geo = cartesianToGeodetic(_tmpVec);
+    return {
+      latRad: clamp(geo.latRad, -86 * DEG2RAD, 86 * DEG2RAD),
+      lonRad: geo.lonRad,
+    };
+  }
+
   _computeLiveDestPose(f) {
-    const lonRad =
-      f.trackSpin && f.destBodyLonRad !== null
-        ? wrapLonDeg((f.destBodyLonRad + (f.destAnchor.spinAngleRad || 0)) * RAD2DEG) * DEG2RAD
-        : f.destInertialLonRad;
+    let latRad = f.destLatRad;
+    let lonRad = f.destEclLonRad;
+    if (f.trackSpin && f.destBodyUnit) {
+      const ecl = this._bodyUnitToEclipticSpherical(f.destAnchor, f.destBodyUnit);
+      latRad = ecl.latRad;
+      lonRad = ecl.lonRad;
+    }
 
     const pose = computeOrbitPose(
       f.destAnchor,
-      f.destLatRad,
+      latRad,
       lonRad,
       f.destRange,
       f.destTiltRad,
       f.destHeadingRad,
       0
     );
-    return { ...pose, lonRad };
+    return { ...pose, latRad, lonRad };
+  }
+
+  /**
+   * Compute safe keep-out radius for `body` at normalized flight parameter `t` in [0, 1].
+   * Transit obstacles get generous clearance (including Sun corona & planetary rings);
+   * start/destination anchors smoothly taper down to their exact arrival/departure envelope.
+   */
+  _clearanceRadiusForFlight(body, t, startAnchor, destAnchor, startDistFromStart, destDistFromDest) {
+    if (!body || !body.radius) return 0;
+
+    const isStart = startAnchor && body.id === startAnchor.id;
+    const isDest = destAnchor && body.id === destAnchor.id;
+    if (!isStart && !isDest) {
+      return getTransitBodyRadius(body);
+    }
+
+    const hardR = getHardBodyRadius(body);
+    const endpointDist = isStart && isDest
+      ? Math.min(startDistFromStart, destDistFromDest)
+      : isStart
+      ? startDistFromStart
+      : destDistFromDest;
+
+    const ringOuter = body.rings ? body.radius * (body.rings.outerScale + 0.16) : 0;
+    const midClear =
+      body.type === 'star'
+        ? body.radius * 2.1
+        : ringOuter > 0 && endpointDist > ringOuter
+        ? ringOuter
+        : body.type === 'comet'
+        ? body.radius * 1.95
+        : body.radius * 1.38;
+
+    const endFloor = Math.min(midClear, Math.max(hardR, endpointDist * 0.96));
+
+    if (isStart && isDest) {
+      const rampStart = smootherstep(clamp(t / 0.2, 0, 1));
+      const rampEnd = smootherstep(clamp((1 - t) / 0.2, 0, 1));
+      const blend = Math.min(rampStart, rampEnd);
+      return endFloor + (midClear - endFloor) * blend;
+    }
+    if (isStart) {
+      const blend = smootherstep(clamp(t / 0.22, 0, 1));
+      return endFloor + (midClear - endFloor) * blend;
+    }
+    const blend = smootherstep(clamp((1 - t) / 0.22, 0, 1));
+    return endFloor + (midClear - endFloor) * blend;
+  }
+
+  /**
+   * Build a smooth, obstacle-free 49-waypoint path from `startPos64` to `endPos64` that
+   * clears EVERY celestial body (departure body, destination body, Sun + corona, ringed
+   * planets, and all intermediate planets, dwarfs, moons, and comets) across both
+   * waypoints AND intermediate line segments.
+   */
+  _buildCollisionFreeWaypoints(
+    startPos64,
+    endPos64,
+    startAnchor,
+    destAnchor,
+    startDist,
+    destDist
+  ) {
+    const chordVec = sub64(endPos64, startPos64);
+    const chord = len64(chordVec) || 1;
+    const chordDir = scale64(chordVec, 1 / chord);
+
+    const startOutward =
+      startAnchor.radius > 0
+        ? normalize64(sub64(startPos64, startAnchor.position64))
+        : chordDir;
+    const endOutward =
+      destAnchor.radius > 0
+        ? normalize64(sub64(endPos64, destAnchor.position64))
+        : normalize64(endPos64);
+
+    // Choose a consistent lateral bypass vector perpendicular to the flight chord
+    let sideDir = cross64(chordDir, ECLIPTIC_UP_64);
+    if (len64(sideDir) < 1e-4) {
+      sideDir = { x: 1, y: 0, z: 0 };
+    } else {
+      sideDir = normalize64(sideDir);
+    }
+    // Curve toward whichever lateral side start/end naturally lean so we take the shorter arc
+    const lateralBias = dot64(startOutward, sideDir) + dot64(endOutward, sideDir);
+    if (lateralBias < -0.05) {
+      sideDir = scale64(sideDir, -1);
+    }
+    // Deterministic fallback escape direction (slightly elevated above ecliptic) for dead-center hits
+    const fallbackEscapeDir = normalize64(add64(scale64(sideDir, 0.92), scale64(ECLIPTIC_UP_64, 0.39)));
+
+    // Construct initial smooth Bezier control points that already swing around far-side departures/arrivals
+    const pullOut = Math.max(startAnchor.radius * 2.1, chord * 0.22);
+    const pullIn = Math.max(destAnchor.radius * 2.2, chord * 0.24);
+    const eclipticLift = { x: 0, y: chord * 0.04, z: 0 };
+
+    let p1;
+    if (startAnchor.radius > 0 && dot64(startOutward, chordDir) < 0.25) {
+      // Departing from the far or grazing side of startAnchor: swing gracefully around its limb
+      const startPerp = sub64(startOutward, scale64(chordDir, dot64(startOutward, chordDir)));
+      const startSide = len64(startPerp) > 0.15 ? normalize64(startPerp) : sideDir;
+      const startClear = Math.max(startAnchor.radius * 1.9, startDist * 1.28, chord * 0.22);
+      const wrapDir = normalize64(
+        add64(add64(scale64(startOutward, 0.55), scale64(startSide, 0.8)), scale64(chordDir, 0.22))
+      );
+      p1 = add64(add64(startAnchor.position64, scale64(wrapDir, startClear)), eclipticLift);
+    } else {
+      p1 = add64(
+        add64(add64(startPos64, scale64(startOutward, pullOut)), scale64(sideDir, chord * 0.08)),
+        eclipticLift
+      );
+    }
+
+    let p2;
+    const negChordDir = scale64(chordDir, -1);
+    if (destAnchor.radius > 0 && dot64(endOutward, negChordDir) < 0.25) {
+      // Arriving on the far or grazing side of destAnchor: swing gracefully around its limb
+      const endPerp = sub64(endOutward, scale64(chordDir, dot64(endOutward, chordDir)));
+      const endSide = len64(endPerp) > 0.15 ? normalize64(endPerp) : sideDir;
+      const destClear = Math.max(destAnchor.radius * 1.9, destDist * 1.28, chord * 0.22);
+      const wrapDir = normalize64(
+        add64(add64(scale64(endOutward, 0.55), scale64(endSide, 0.8)), scale64(negChordDir, 0.22))
+      );
+      p2 = add64(add64(destAnchor.position64, scale64(wrapDir, destClear)), eclipticLift);
+    } else {
+      p2 = add64(
+        add64(add64(endPos64, scale64(endOutward, pullIn)), scale64(sideDir, chord * 0.06)),
+        eclipticLift
+      );
+    }
+
+    // Sample initial smooth polyline (48 segments = 49 waypoints)
+    const segCount = 48;
+    const pts = new Array(segCount + 1);
+    for (let i = 0; i <= segCount; i++) {
+      pts[i] = cubicBezier64(startPos64, p1, p2, endPos64, i / segCount);
+    }
+
+    const bodies = this.hooks.getAllBodies ? this.hooks.getAllBodies() : [];
+    const totalPasses = 12;
+    const smoothPasses = 9;
+
+    const pickEscapeDir = (fromCenter, safeR) => {
+      const d = len64(fromCenter);
+      if (d <= safeR * 0.12) return fallbackEscapeDir;
+      const radial = scale64(fromCenter, 1 / d);
+      if (d < safeR * 0.45) {
+        const w = (d - safeR * 0.12) / (safeR * 0.33);
+        return normalize64(add64(scale64(fallbackEscapeDir, 1 - w), scale64(radial, w)));
+      }
+      return radial;
+    };
+
+    // Iteratively project violating waypoints & segments outside every body, smoothing between passes
+    for (let pass = 0; pass < totalPasses; pass++) {
+      // 1. Interior waypoint clearance
+      for (let i = 1; i < segCount; i++) {
+        const t = i / segCount;
+        for (const body of bodies) {
+          const safeR = this._clearanceRadiusForFlight(
+            body,
+            t,
+            startAnchor,
+            destAnchor,
+            startDist,
+            destDist
+          );
+          if (safeR <= 0) continue;
+          const offset = sub64(pts[i], body.position64);
+          const d = len64(offset);
+          if (d < safeR) {
+            const esc = pickEscapeDir(offset, safeR);
+            pts[i] = add64(body.position64, scale64(esc, safeR * 1.05));
+          }
+        }
+      }
+
+      // 2. Segment-chord clearance (catches small bodies between adjacent waypoints)
+      for (let i = 0; i < segCount; i++) {
+        const tMid = (i + 0.5) / segCount;
+        for (const body of bodies) {
+          const safeR = this._clearanceRadiusForFlight(
+            body,
+            tMid,
+            startAnchor,
+            destAnchor,
+            startDist,
+            destDist
+          );
+          if (safeR <= 0) continue;
+          const { point: closest } = closestPointOnSegment64(pts[i], pts[i + 1], body.position64);
+          const offset = sub64(closest, body.position64);
+          const d = len64(offset);
+          if (d < safeR) {
+            const esc = pickEscapeDir(offset, safeR);
+            const push = scale64(esc, safeR * 1.06 - d);
+            if (i > 0 && i + 1 < segCount) {
+              pts[i] = add64(pts[i], push);
+              pts[i + 1] = add64(pts[i + 1], push);
+            } else if (i === 0) {
+              pts[1] = add64(pts[1], scale64(push, 1.35));
+            } else {
+              pts[segCount - 1] = add64(pts[segCount - 1], scale64(push, 1.35));
+            }
+          }
+        }
+      }
+
+      // 3. Gentle Laplacian curve smoothing on early passes so detours form silky cinematic arcs
+      if (pass < smoothPasses) {
+        const nextPts = pts.slice();
+        for (let i = 1; i < segCount; i++) {
+          const a = pts[i - 1];
+          const b = pts[i];
+          const c = pts[i + 1];
+          nextPts[i] = {
+            x: 0.22 * a.x + 0.56 * b.x + 0.22 * c.x,
+            y: 0.22 * a.y + 0.56 * b.y + 0.22 * c.y,
+            z: 0.22 * a.z + 0.56 * b.z + 0.22 * c.z,
+          };
+        }
+        for (let i = 1; i < segCount; i++) {
+          pts[i] = nextPts[i];
+        }
+      }
+    }
+
+    return { waypoints: pts, fallbackEscapeDir };
+  }
+
+  /**
+   * Real-time per-frame all-body collision guard during flights (handles moving planets/moons
+   * up to 100x speed and any tiny spline overshoot so the camera NEVER penetrates any body).
+   */
+  _enforceLiveFlightClearance(pos64, prevPos64, f, rawT) {
+    const bodies = this.hooks.getAllBodies ? this.hooks.getAllBodies() : [];
+    let safePos = { x: pos64.x, y: pos64.y, z: pos64.z };
+    const fallbackDir = f.fallbackEscapeDir || ECLIPTIC_UP_64;
+
+    for (let iter = 0; iter < 2; iter++) {
+      for (const body of bodies) {
+        const safeR = this._clearanceRadiusForFlight(
+          body,
+          rawT,
+          f.startAnchor,
+          f.destAnchor,
+          f.startDistFromStart,
+          f.destDistFromDest
+        );
+        if (safeR <= 0) continue;
+
+        // Check both current camera point and the step segment prevPos -> safePos
+        const { point: closest } = closestPointOnSegment64(prevPos64, safePos, body.position64);
+        const segOffset = sub64(closest, body.position64);
+        const segDist = len64(segOffset);
+
+        const ptOffset = sub64(safePos, body.position64);
+        const ptDist = len64(ptOffset);
+
+        if (ptDist < safeR) {
+          const esc = ptDist > 1e-3 ? scale64(ptOffset, 1 / ptDist) : fallbackDir;
+          safePos = add64(body.position64, scale64(esc, safeR * 1.01));
+        } else if (segDist < safeR) {
+          const esc = segDist > 1e-3 ? scale64(segOffset, 1 / segDist) : fallbackDir;
+          safePos = add64(safePos, scale64(esc, safeR * 1.02 - segDist));
+        }
+      }
+    }
+    return safePos;
+  }
+
+  /**
+   * Prevent manual orbiting/zooming around one body from clipping inside another neighboring body.
+   */
+  _enforceManualOtherBodiesClearance(worldPos64, activeAnchorId) {
+    const bodies = this.hooks.getAllBodies ? this.hooks.getAllBodies() : [];
+    let pos = worldPos64;
+    for (const body of bodies) {
+      if (body.id === activeAnchorId || !body.radius) continue;
+      const minR =
+        body.type === 'star'
+          ? body.radius * 1.25
+          : body.type === 'comet'
+          ? body.radius * 1.72
+          : body.radius * 1.08;
+      const offset = sub64(pos, body.position64);
+      const d = len64(offset);
+      if (d < minR) {
+        const esc = d > 1e-3 ? scale64(offset, 1 / d) : ECLIPTIC_UP_64;
+        pos = add64(body.position64, scale64(esc, minR));
+      }
+    }
+    return pos;
   }
 
   _startFlight(spec) {
@@ -529,107 +948,84 @@ export class FlightController {
     const destPose = this._computeLiveDestPose(spec);
     const initialEndPos64 = destPose.worldPos64;
 
-    let p1;
-    let p2;
+    const startDistFromStart =
+      startAnchor.radius > 0 ? dist64(startPos64, startAnchor.position64) : 0;
+    const destDistFromDest =
+      destAnchor.radius > 0 ? dist64(initialEndPos64, destAnchor.position64) : 0;
+
     let duration;
+    let waypoints = null;
+    let fallbackEscapeDir = ECLIPTIC_UP_64;
+    let sphericalArc = null;
 
     if (isInterplanetary) {
       const chord = dist64(startPos64, initialEndPos64);
-      const startOutward =
-        startAnchor.radius > 0
-          ? normalize64(sub64(startPos64, startAnchor.position64))
-          : normalize64(sub64(initialEndPos64, startPos64));
-      const endOutward =
-        destAnchor.radius > 0
-          ? normalize64(sub64(initialEndPos64, destAnchor.position64))
-          : normalize64(sub64(initialEndPos64, { x: 0, y: 0, z: 0 }));
-
-      const pullOut = Math.max(startAnchor.radius * 2.2, chord * 0.22);
-      const pullIn = Math.max(destAnchor.radius * 2.4, chord * 0.24);
-
-      const chordDir = normalize64(sub64(initialEndPos64, startPos64));
-      let sideLift = cross64(chordDir, { x: 0, y: 1, z: 0 });
-      if (len64(sideLift) < 1e-4) {
-        sideLift = { x: 1, y: 0, z: 0 };
-      } else {
-        sideLift = normalize64(sideLift);
-      }
-      const eclipticLift = { x: 0, y: chord * 0.045, z: 0 };
-
-      p1 = add64(
-        add64(add64(startPos64, scale64(startOutward, pullOut)), scale64(sideLift, chord * 0.08)),
-        eclipticLift
+      const built = this._buildCollisionFreeWaypoints(
+        startPos64,
+        initialEndPos64,
+        startAnchor,
+        destAnchor,
+        startDistFromStart,
+        destDistFromDest
       );
-      p2 = add64(
-        add64(add64(initialEndPos64, scale64(endOutward, pullIn)), scale64(sideLift, chord * 0.06)),
-        eclipticLift
-      );
-
-      // Ensure non-solar routes curve safely around the Sun
-      const sunBody = this.hooks.getBodyById('sun');
-      if (sunBody && startAnchor.id !== 'sun' && destAnchor.id !== 'sun') {
-        const midPt = cubicBezier64(startPos64, p1, p2, initialEndPos64, 0.5);
-        const sunClearance = sunBody.radius * 2.35;
-        const midDist = dist64(midPt, sunBody.position64);
-        if (midDist < sunClearance) {
-          const pushDir =
-            midDist > 1
-              ? normalize64(sub64(midPt, sunBody.position64))
-              : { x: 0, y: 1, z: 0 };
-          const boost = scale64(pushDir, (sunClearance - midDist) * 1.45);
-          p1 = add64(p1, boost);
-          p2 = add64(p2, boost);
-        }
-      }
-
+      waypoints = built.waypoints;
+      fallbackEscapeDir = built.fallbackEscapeDir;
       duration = clamp(2.3 + Math.log10(Math.max(1, chord / 12_000_000)) * 0.95, 2.4, 5.0);
     } else if (isSystemHop) {
-      // Smooth spherical swing between System overview vantages
-      const startDir = normalize64(startPos64);
-      const endDir = normalize64(initialEndPos64);
-      const peakR = Math.max(len64(startPos64), len64(initialEndPos64), 1_600_000_000);
-      p1 = scale64(normalize64(lerp64(startDir, endDir, 0.33)), peakR);
-      p2 = scale64(normalize64(lerp64(startDir, endDir, 0.67)), peakR);
-      duration = 1.6;
+      // Exact spherical great-circle arc around the Sun (never cuts through inner system/Sun!)
+      const rStart = len64(startPos64);
+      const rEnd = len64(initialEndPos64);
+      const dirStart = normalize64(startPos64);
+      const dirEnd = normalize64(initialEndPos64);
+      const angle = Math.acos(clamp(dot64(dirStart, dirEnd), -1, 1));
+      let rotAxis = cross64(dirStart, dirEnd);
+      if (len64(rotAxis) < 1e-5) {
+        const ref = Math.abs(dirStart.y) < 0.9 ? ECLIPTIC_UP_64 : { x: 1, y: 0, z: 0 };
+        rotAxis = normalize64(cross64(dirStart, ref));
+      } else {
+        rotAxis = normalize64(rotAxis);
+      }
+      sphericalArc = { rStart, rEnd, dirStart, initialDirEnd: dirEnd, angle, rotAxis };
+      duration = clamp(1.3 + (angle / Math.PI) * 1.0, 1.3, 2.3);
     } else {
-      // Same-planet great-circle landmark hop
+      // Exact spherical great-circle arc around destAnchor (never cuts through planet core even at 180°!)
       const localStart = sub64(startPos64, destAnchor.position64);
       const localEnd = sub64(initialEndPos64, destAnchor.position64);
-      const chordLocal = dist64(localStart, localEnd);
-
-      const startDir = normalize64(localStart);
-      const endDir = normalize64(localEnd);
-      const peakAltitude =
-        destAnchor.radius +
-        Math.max(
-          len64(localStart) - destAnchor.radius,
-          len64(localEnd) - destAnchor.radius,
-          chordLocal * 0.42
-        );
-
-      const midDir1 = normalize64(lerp64(startDir, endDir, 0.33));
-      const midDir2 = normalize64(lerp64(startDir, endDir, 0.67));
-      p1 = add64(destAnchor.position64, scale64(midDir1, peakAltitude));
-      p2 = add64(destAnchor.position64, scale64(midDir2, peakAltitude));
-
-      duration = clamp(1.1 + (chordLocal / destAnchor.radius) * 0.9, 1.1, 2.5);
+      const rStart = len64(localStart);
+      const rEnd = len64(localEnd);
+      const dirStart = normalize64(localStart);
+      const dirEnd = normalize64(localEnd);
+      const angle = Math.acos(clamp(dot64(dirStart, dirEnd), -1, 1));
+      let rotAxis = cross64(dirStart, dirEnd);
+      if (len64(rotAxis) < 1e-5) {
+        const ref = Math.abs(dirStart.y) < 0.9 ? ECLIPTIC_UP_64 : { x: 1, y: 0, z: 0 };
+        rotAxis = normalize64(cross64(dirStart, ref));
+      } else {
+        rotAxis = normalize64(rotAxis);
+      }
+      sphericalArc = { rStart, rEnd, dirStart, initialDirEnd: dirEnd, angle, rotAxis };
+      duration = clamp(1.1 + (angle / Math.PI) * 1.5, 1.1, 2.6);
     }
 
     this.flight = {
       isInterplanetary,
       isSystemHop,
+      isSameBody,
       destMode: spec.destMode,
       startAnchor,
       destAnchor,
+      startDistFromStart,
+      destDistFromDest,
       initialStartAnchorPos64: { ...startAnchor.position64 },
       initialEndPos64,
       startPos64,
-      p1,
-      p2,
+      waypoints,
+      fallbackEscapeDir,
+      sphericalArc,
       startQuat,
       destLatRad: spec.destLatRad,
-      destInertialLonRad: spec.destInertialLonRad,
-      destBodyLonRad: spec.destBodyLonRad,
+      destEclLonRad: spec.destEclLonRad,
+      destBodyUnit: spec.destBodyUnit,
       destRange: spec.destRange,
       destTiltRad: spec.destTiltRad,
       destHeadingRad: spec.destHeadingRad,
@@ -661,17 +1057,68 @@ export class FlightController {
     f.elapsed += dt;
     const rawT = clamp(f.elapsed / f.duration, 0, 1);
     const u = smootherstep(rawT);
+    const prevPos64 = { ...this.cameraWorldPos64 };
 
     // Recompute live destination pose so flights intercept planets & moons moving at up to 100x speed!
     const liveDestPose = this._computeLiveDestPose(f);
-    const startDelta = sub64(f.startAnchor.position64, f.initialStartAnchorPos64);
-    const destDelta = sub64(liveDestPose.worldPos64, f.initialEndPos64);
 
-    const basePos = cubicBezier64(f.startPos64, f.p1, f.p2, f.initialEndPos64, u);
-    this.cameraWorldPos64 = add64(
-      add64(basePos, scale64(startDelta, 1 - u)),
-      scale64(destDelta, u)
-    );
+    if (f.isInterplanetary) {
+      const startDelta = sub64(f.startAnchor.position64, f.initialStartAnchorPos64);
+      const destDelta = sub64(liveDestPose.worldPos64, f.initialEndPos64);
+
+      const basePos = sampleCatmullRom64(f.waypoints, u);
+      const candidatePos = add64(
+        add64(basePos, scale64(startDelta, 1 - u)),
+        scale64(destDelta, u)
+      );
+      this.cameraWorldPos64 = this._enforceLiveFlightClearance(candidatePos, prevPos64, f, rawT);
+    } else if (f.isSystemHop) {
+      const arc = f.sphericalArc;
+      const dir = rotateAxisAngle64(arc.dirStart, arc.rotAxis, arc.angle * u);
+      const midBase = 0.5 * (arc.rStart + arc.rEnd);
+      const minSysR = Math.max(
+        this.hooks.getSystemViewConfig().minAltitude,
+        midBase * (1 + 0.12 * (arc.angle / Math.PI))
+      );
+      const r =
+        (1 - u) * arc.rStart +
+        u * arc.rEnd +
+        Math.max(0, minSysR - midBase) * (4 * u * (1 - u));
+      const candidatePos = scale64(dir, r);
+      this.cameraWorldPos64 = this._enforceLiveFlightClearance(candidatePos, prevPos64, f, rawT);
+    } else {
+      // Same-body spherical great-circle arc + radial lift + live spin tracking
+      const arc = f.sphericalArc;
+      const liveLocalEnd = sub64(liveDestPose.worldPos64, f.destAnchor.position64);
+      const rEndLive = len64(liveLocalEnd);
+      const dirEndLive = normalize64(liveLocalEnd);
+
+      let dir = rotateAxisAngle64(arc.dirStart, arc.rotAxis, arc.angle * u);
+      if (f.trackSpin) {
+        _tmpVecA.set(arc.initialDirEnd.x, arc.initialDirEnd.y, arc.initialDirEnd.z);
+        _tmpVecB.set(dirEndLive.x, dirEndLive.y, dirEndLive.z);
+        _tmpDeltaQuat.setFromUnitVectors(_tmpVecA, _tmpVecB);
+        _tmpSlerpQuat.copy(IDENTITY_QUAT).slerp(_tmpDeltaQuat, u);
+        _tmpVec.set(dir.x, dir.y, dir.z).applyQuaternion(_tmpSlerpQuat);
+        dir = { x: _tmpVec.x, y: _tmpVec.y, z: _tmpVec.z };
+      }
+
+      const hardSurfaceR = getHardBodyRadius(f.destAnchor);
+      const arcLift = f.destAnchor.radius * Math.min(1.4, arc.angle * 0.45);
+      const midBase = 0.5 * (arc.rStart + rEndLive);
+      const targetMidR = Math.max(
+        midBase,
+        hardSurfaceR + arcLift * 0.35,
+        f.destAnchor.radius + arcLift
+      );
+      const r =
+        (1 - u) * arc.rStart +
+        u * rEndLive +
+        Math.max(0, targetMidR - midBase) * (4 * u * (1 - u));
+
+      const candidatePos = add64(f.destAnchor.position64, scale64(dir, r));
+      this.cameraWorldPos64 = this._enforceLiveFlightClearance(candidatePos, prevPos64, f, rawT);
+    }
 
     // Atomic mid-flight floating-origin swap when arriving at a planetary/solar body
     if (f.destMode === 'body' && !f.swappedOrigin && rawT >= 0.45) {
@@ -680,14 +1127,11 @@ export class FlightController {
       this.hooks.onSwitchActiveBody(f.destAnchor.id);
     }
 
+    // Smooth, ecliptic-level camera orientation across all transition types
     if (f.isInterplanetary) {
       const gazeT = smootherstep(clamp((rawT - 0.08) / 0.52, 0, 1));
       const lookPoint64 = lerp64(f.startAnchor.position64, f.destAnchor.position64, gazeT);
-      const cruiseQuat = lookAtQuat64(
-        this.cameraWorldPos64,
-        lookPoint64,
-        new THREE.Vector3(0, 1, 0)
-      );
+      const cruiseQuat = lookAtQuat64(this.cameraWorldPos64, lookPoint64, ECLIPTIC_UP_3);
 
       const departBlend = smootherstep(clamp(rawT / 0.28, 0, 1));
       const arriveBlend = smootherstep(clamp((rawT - 0.58) / 0.42, 0, 1));
@@ -696,20 +1140,28 @@ export class FlightController {
       q.slerp(liveDestPose.quaternion, arriveBlend);
       this.cameraQuat.copy(q);
     } else if (f.isSystemHop) {
-      const lookQuat = lookAtQuat64(
-        this.cameraWorldPos64,
-        SYSTEM_ANCHOR.position64,
-        new THREE.Vector3(0, 1, 0)
-      );
+      const lookQuat = lookAtQuat64(this.cameraWorldPos64, SYSTEM_ANCHOR.position64, ECLIPTIC_UP_3);
       const arriveBlend = smootherstep(clamp((rawT - 0.55) / 0.45, 0, 1));
       this.cameraQuat.copy(lookQuat).slerp(liveDestPose.quaternion, arriveBlend);
+    } else if (f.sphericalArc && f.sphericalArc.angle > 0.35) {
+      // Wide same-body orbital hop: smoothly keep the planet centered with solar plane horizontal
+      const lookPlanetQuat = lookAtQuat64(
+        this.cameraWorldPos64,
+        f.destAnchor.position64,
+        ECLIPTIC_UP_3
+      );
+      const departBlend = smootherstep(clamp(rawT / 0.28, 0, 1));
+      const arriveBlend = smootherstep(clamp((rawT - 0.65) / 0.35, 0, 1));
+      const q = f.startQuat.clone().slerp(lookPlanetQuat, departBlend);
+      q.slerp(liveDestPose.quaternion, arriveBlend);
+      this.cameraQuat.copy(q);
     } else {
       this.cameraQuat.copy(f.startQuat).slerp(liveDestPose.quaternion, u);
     }
 
     if (rawT >= 1) {
       this.viewMode = f.destMode;
-      this.latRad = f.destLatRad;
+      this.latRad = liveDestPose.latRad;
       this.lonRad = liveDestPose.lonRad;
       this.range = f.destRange;
       this.tiltRad = f.destTiltRad;
@@ -752,18 +1204,26 @@ export class FlightController {
         this.headingRad,
         0
       );
-      this.cameraWorldPos64 = pose.worldPos64;
+      this.cameraWorldPos64 = this._enforceManualOtherBodiesClearance(pose.worldPos64, 'system');
       this.cameraQuat.copy(pose.quaternion);
       return;
     }
 
-    // Body-fixed longitude beneath orbit target for smooth terrain framing
-    const targetGeoLonRad =
-      wrapLonDeg((this.lonRad - (anchor.spinAngleRad || 0)) * RAD2DEG) * DEG2RAD;
-    const targetElev =
-      this.range < anchor.radius * 0.4
-        ? Math.max(0, this.hooks.sampleTerrainElevation(this.latRad, targetGeoLonRad))
-        : 0;
+    // Transform ecliptic target direction into body-fixed coordinates for terrain sampling
+    let targetElev = 0;
+    if (this.range < anchor.radius * 0.4) {
+      const uEcl = geodeticToUnit(this.latRad, this.lonRad);
+      _tmpVec.set(uEcl.x, uEcl.y, uEcl.z);
+      if (anchor.orientationQuat) {
+        _tmpInvQuat.copy(anchor.orientationQuat).invert();
+        _tmpVec.applyQuaternion(_tmpInvQuat);
+      }
+      const targetGeo = cartesianToGeodetic(_tmpVec);
+      targetElev = Math.max(
+        0,
+        this.hooks.sampleTerrainElevation(targetGeo.latRad, targetGeo.lonRad)
+      );
+    }
 
     const pose = computeOrbitPose(
       anchor,
@@ -775,7 +1235,7 @@ export class FlightController {
       targetElev
     );
 
-    // Surface / photosphere collision floor in body-fixed coordinates
+    // Surface / photosphere / comet-lobe collision floor in body-fixed coordinates
     let bodyFixedCam = pose.localPos;
     if (anchor.orientationQuat) {
       _tmpInvQuat.copy(anchor.orientationQuat).invert();
@@ -791,13 +1251,16 @@ export class FlightController {
       anchor.type === 'star'
         ? this._getMinAltitude(anchor) * 0.85
         : Math.min(1600, Math.max(180, anchor.radius * 0.14));
-    const minRadius = anchor.radius + camGroundElev + minClearance;
+    const minRadius = Math.max(
+      anchor.radius + camGroundElev + minClearance,
+      anchor.type === 'comet' ? anchor.radius * 1.68 : 0
+    );
     if (camGeo.radius < minRadius) {
       const lifted = scale64(normalize64(pose.localPos), minRadius);
       pose.worldPos64 = add64(anchor.position64, lifted);
     }
 
-    this.cameraWorldPos64 = pose.worldPos64;
+    this.cameraWorldPos64 = this._enforceManualOtherBodiesClearance(pose.worldPos64, anchor.id);
     this.cameraQuat.copy(pose.quaternion);
   }
 

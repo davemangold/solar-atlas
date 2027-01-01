@@ -106,6 +106,7 @@ export class MultiPlanetEngine {
     // Camera & seamless flight controller
     this.flightController = new FlightController(this.renderer.domElement, {
       getActiveBody: () => this.getActiveBody(),
+      getAllBodies: () => BODIES,
       getBodyById: (id) => BODY_MAP[id],
       getSystemViewConfig: () => SYSTEM_VIEW,
       sampleTerrainElevation: (latRad, lonRad) =>

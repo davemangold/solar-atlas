@@ -53,6 +53,15 @@ Planetary, dwarf-world, lunar, and comet radii are **true-to-life in meters** so
   - Logarithmic speed control spans **`0.01×` (`100×` slower)** to **`100×` (`100×` faster)**.
 - `updateSystemState(BODIES, simOrbitDays, simSpinDays)` resolves parent-before-child positions, instantaneous orbital velocity directions (`velocityDir64`, used to sweep comet dust tails along their orbital wake), and body-to-world orientation quaternions (`tiltQuat * spinQuat`) every frame while playing.
 
+## Ecliptic-Level Camera & Collision-Free Transitions (`FlightController.js`)
+
+- **Horizontal Solar Plane Default Views**: `computeOrbitPose()` operates in the canonical Solar System Ecliptic frame (`+Y = Ecliptic North`, `XZ = average solar plane`). Default arrivals (`flyToBody`) and initial startup frame the sunlit face at `lat = 8°`, `tilt = 0°`, `heading = 0°` so `camX.y === 0` identically—keeping the average solar plane strictly horizontal across the viewport and letting real axial tilts (Earth `23.4°`, Saturn `26.7°`, Pluto `57.5°`, Uranus `97.8°`) and ring orientations read naturally with zero camera roll.
+- **Spin-Tracked Surface Landmarks**: `flyToSurface()` and surface double-click picking transform body-fixed `(lat, lon)` through `body.orientationQuat` into live ecliptic coordinates so tilted, rotating worlds track surface landmarks accurately.
+- **All-Body Collision-Free Flight Planner**:
+  - **Interplanetary & Moon/System Flights**: Build a 49-waypoint Catmull-Rom trajectory with limb-wrapping departure/arrival tangents, iteratively cleared (both waypoints and segment chords) and smoothed against all 25 bodies—including the Sun's `1.9×` corona (`2.25×` transit radius), planetary ring systems (`outerScale + 0.25`), and irregular comet lobes (`1.68×` hard floor)—backed by a per-frame live clearance guard that safely handles planets and moons orbiting up to `100×` speed.
+  - **Same-Body & System Vantage Hops**: Use exact Rodrigues spherical great-circle SLERP arcs with angular-scaled radial lift (and smooth planet-centered tracking on wide arcs), eliminating chord cut-throughs even on `180°` antipodal hops.
+  - **Manual Orbit Protection**: Enforces both active-body terrain/surface floors and neighbor-body keep-out radii so manual orbiting and zooming never clip through adjacent bodies.
+
 ## Planetary Rings (`RingRenderer.js`) & Comets (`CometRenderer.js`)
 
 - **Planetary Rings (`RingRenderer.js`)**: Shared across Pass 1 proxies and Pass 2 `QuadtreeGlobe` scenes. Renders radial-UV equatorial ring disks using either an embedded RGBA Cassini ring profile (`saturn_ring_alpha.png`) or multi-band procedural icy rings (Uranus & Neptune), with analytical planet-shadow umbra casting in planet-local normalized space and ACES tone-mapped sRGB output.
