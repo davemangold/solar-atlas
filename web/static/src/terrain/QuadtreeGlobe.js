@@ -71,7 +71,7 @@ export class QuadtreeGlobe {
     this.tileCache = tileCache;
 
     this.imageryLayerIndex = 0;
-    this.exaggeration = 3.0;
+    this.exaggeration = 1.0;
     this.wireframe = false;
     this.generation = 1;
 
