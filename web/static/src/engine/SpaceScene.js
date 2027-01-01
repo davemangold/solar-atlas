@@ -9,6 +9,8 @@ import {
 } from '../math/float64.js';
 import { computeEccentricAnomaly, sampleOrbitPath64 } from '../math/orbits.js';
 import { createAtmosphereMesh } from './Atmosphere.js';
+import { createCometSpaceVisuals } from './CometRenderer.js';
+import { createPlanetaryRingMesh } from './RingRenderer.js';
 import { createSunVisuals } from './SunRenderer.js';
 
 const ORIGIN_64 = { x: 0, y: 0, z: 0 };
@@ -72,7 +74,7 @@ function createGeodeticSphereGeometry(radius, lonSegs = 64, latSegs = 40) {
 }
 
 /** Procedural multi-magnitude starfield centered on the camera. */
-function createStarfield(count = 4200, radius = 48000) {
+function createStarfield(count = 4600, radius = 82000) {
   const positions = new Float32Array(count * 3);
   const colors = new Float32Array(count * 3);
 
@@ -197,8 +199,8 @@ export class SpaceScene {
   constructor() {
     this.scene = new THREE.Scene();
 
-    // Wide far plane (90,000 units = 90M km) encompasses full Solar System & System View
-    this.camera = new THREE.PerspectiveCamera(48, 1, 0.1, 90000);
+    // Wide far plane (160,000 units = 160M km) encompasses outer giants, Pluto, comets & System View
+    this.camera = new THREE.PerspectiveCamera(48, 1, 0.1, 160000);
     this.camera.position.set(0, 0, 0);
 
     // Ambient + physical zero-decay PointLight centered at the Sun's live position
@@ -223,6 +225,9 @@ export class SpaceScene {
     this.proxies = new Map();
     this._sunCamNorm = new THREE.Vector3();
     this._tmpSunDir = new THREE.Vector3();
+    this._tmpAntiSun = new THREE.Vector3();
+    this._tmpAntiVel = new THREE.Vector3();
+    this._tmpRingSunLocal = new THREE.Vector3();
     this._tmpInvQuat = new THREE.Quaternion();
     this._tmpProj = new THREE.Vector3();
     this._buildProxies();
@@ -319,11 +324,36 @@ export class SpaceScene {
         this.proxies.set(body.id, {
           config: body,
           isStar: true,
+          isComet: false,
           group: sunVisuals.group,
           mesh: sunVisuals.photosphere,
           sunVisuals,
+          cometVisuals: null,
           atmosphere: null,
+          ringMesh: null,
           beacon: null,
+          material: null,
+          lastDistMeters: 0,
+        });
+        continue;
+      }
+
+      if (body.type === 'comet') {
+        const cometVisuals = createCometSpaceVisuals(body, SPACE_SCALE);
+        const beacon = createBeaconSprite(body.swatch, 0.019);
+        cometVisuals.group.add(beacon);
+        this.scene.add(cometVisuals.group);
+        this.proxies.set(body.id, {
+          config: body,
+          isStar: false,
+          isComet: true,
+          group: cometVisuals.group,
+          mesh: cometVisuals.mesh,
+          sunVisuals: null,
+          cometVisuals,
+          atmosphere: null,
+          ringMesh: null,
+          beacon,
           material: null,
           lastDistMeters: 0,
         });
@@ -346,8 +376,15 @@ export class SpaceScene {
         group.add(atmosphere);
       }
 
+      let ringMesh = null;
+      if (body.rings) {
+        const sunDir = this._sunDirectionForBody(body);
+        ringMesh = createPlanetaryRingMesh(scaledRadius, body.rings, sunDir);
+        group.add(ringMesh);
+      }
+
       // Constant screen-size celestial beacon that fades in smoothly at System View distances
-      const beaconScale = body.type === 'moon' ? 0.017 : 0.025;
+      const beaconScale = body.type === 'moon' ? 0.015 : body.type === 'dwarf' ? 0.02 : 0.025;
       const beacon = createBeaconSprite(body.swatch, beaconScale);
       group.add(beacon);
 
@@ -355,34 +392,55 @@ export class SpaceScene {
       this.proxies.set(body.id, {
         config: body,
         isStar: false,
+        isComet: false,
         group,
         mesh,
         sunVisuals: null,
+        cometVisuals: null,
         atmosphere,
+        ringMesh,
         beacon,
         material: mat,
         lastDistMeters: 0,
       });
 
-      if (body.imageryLayers && body.imageryLayers[0]?.url) {
-        this.refreshProxyTexture(body.id, body.imageryLayers[0]);
+      const firstLayer = body.imageryLayers && body.imageryLayers[0];
+      if (firstLayer && (firstLayer.url || firstLayer.singleMap)) {
+        this.refreshProxyTexture(body.id, firstLayer);
       }
     }
   }
 
   /**
-   * Build a 1024x512 equirectangular texture stitched directly from the planet's live root tiles
-   * so Pass 1 and Pass 2 match seamlessly in color, contrast, and geographic alignment.
+   * Build an equirectangular proxy texture from either an embedded single global map or
+   * the planet's live root tiles so Pass 1 and Pass 2 match seamlessly.
    *
    * @param {string} bodyId
-   * @param {{ url?: (z: number, x: number, y: number) => string }} layer
+   * @param {{ url?: (z: number, x: number, y: number) => string, singleMap?: string }} layer
    */
   async refreshProxyTexture(bodyId, layer) {
     const entry = this.proxies.get(bodyId);
-    if (!entry || entry.isStar || !layer?.url) return;
+    if (!entry || entry.isStar || entry.isComet || (!layer?.url && !layer?.singleMap)) return;
     const body = entry.config;
 
     try {
+      if (layer.singleMap) {
+        const img = await loadImage(layer.singleMap);
+        const tex = new THREE.Texture(img);
+        tex.colorSpace = THREE.SRGBColorSpace;
+        tex.anisotropy = 4;
+        tex.wrapS = THREE.RepeatWrapping;
+        tex.wrapT = THREE.ClampToEdgeWrapping;
+        tex.needsUpdate = true;
+
+        if (entry.material.map) {
+          entry.material.map.dispose();
+        }
+        entry.material.color.set('#ffffff');
+        entry.material.map = tex;
+        entry.material.needsUpdate = true;
+        return;
+      }
       const outW = 1024;
       const outH = 512;
       const canvas = document.createElement('canvas');
@@ -469,9 +527,14 @@ export class SpaceScene {
     }
   }
 
-  /** Sync Pass 1 ambient fill intensity with Pass 2. */
+  /** Sync Pass 1 ambient fill intensity with Pass 2 (including planetary rings). */
   setAmbientIntensity(intensity) {
     this.ambientLight.intensity = intensity;
+    for (const entry of this.proxies.values()) {
+      if (entry.ringMesh) {
+        entry.ringMesh.material.uniforms.uAmbient.value = intensity;
+      }
+    }
   }
 
   /** Toggle 3D Keplerian orbital paths. */
@@ -539,7 +602,12 @@ export class SpaceScene {
         rel.y * SPACE_SCALE,
         rel.z * SPACE_SCALE
       );
-      if (entry.config.orientationQuat) {
+      if (entry.isComet) {
+        // Keep comet tails in heliocentric world space; only spin the nucleus mesh!
+        if (entry.config.orientationQuat && entry.cometVisuals) {
+          entry.cometVisuals.mesh.quaternion.copy(entry.config.orientationQuat);
+        }
+      } else if (entry.config.orientationQuat) {
         entry.group.quaternion.copy(entry.config.orientationQuat);
       }
 
@@ -558,6 +626,33 @@ export class SpaceScene {
           this._sunCamNorm.applyQuaternion(this._tmpInvQuat);
         }
         entry.sunVisuals.update(elapsedSec, this._sunCamNorm);
+      } else if (entry.isComet && entry.cometVisuals) {
+        const fromSun = sub64(entry.config.position64, sunPos64);
+        const sunDistMeters = Math.hypot(fromSun.x, fromSun.y, fromSun.z) || 1;
+        this._tmpAntiSun.set(
+          fromSun.x / sunDistMeters,
+          fromSun.y / sunDistMeters,
+          fromSun.z / sunDistMeters
+        );
+        const vel = entry.config.velocityDir64;
+        if (vel) {
+          this._tmpAntiVel.set(-vel.x, -vel.y, -vel.z);
+        } else {
+          this._tmpAntiVel.set(0, 0, 0);
+        }
+        entry.cometVisuals.update(
+          elapsedSec,
+          this._tmpAntiSun,
+          this._tmpAntiVel,
+          sunDistMeters,
+          distMeters
+        );
+        if (entry.beacon) {
+          const screenFrac = (entry.config.radius * 8) / Math.max(1, distMeters * tanHalfFov);
+          const fade = 1.0 - THREE.MathUtils.smoothstep(screenFrac, 0.01, 0.03);
+          entry.beacon.material.opacity = fade * 0.72;
+          entry.beacon.visible = fade > 0.01;
+        }
       } else {
         if (entry.atmosphere) {
           const altRatio = (distMeters - entry.config.radius) / entry.config.radius;
@@ -565,6 +660,14 @@ export class SpaceScene {
           entry.atmosphere.material.uniforms.uSunDir.value.copy(
             this._sunDirectionForBody(entry.config)
           );
+        }
+        if (entry.ringMesh) {
+          this._tmpRingSunLocal.copy(this._sunDirectionForBody(entry.config));
+          if (entry.config.orientationQuat) {
+            this._tmpInvQuat.copy(entry.config.orientationQuat).invert();
+            this._tmpRingSunLocal.applyQuaternion(this._tmpInvQuat);
+          }
+          entry.ringMesh.material.uniforms.uSunDirLocal.value.copy(this._tmpRingSunLocal);
         }
         if (entry.beacon) {
           const screenFrac = entry.config.radius / Math.max(1, distMeters * tanHalfFov);
@@ -597,6 +700,7 @@ export class SpaceScene {
         id,
         name: entry.config.name,
         type: entry.config.type,
+        parentId: entry.config.orbit?.parentId || null,
         swatch: entry.config.swatch,
         x,
         y,
@@ -630,18 +734,19 @@ export class SpaceScene {
       return hits[0].object.userData.bodyId || null;
     }
 
-    // Screen-space beacon fallback for distant bodies (essential in System View)
+    // Screen-space beacon fallback for distant bodies (essential in System View).
+    // Give primary bodies slight priority when moons overlap their parent at wide zoom.
     let bestId = null;
-    let bestDistSq = 0.048 * 0.048;
+    let bestScore = 0.048;
     for (const [id, entry] of this.proxies) {
       if ((activeBodyId !== null && id === activeBodyId) || !entry.group.visible) continue;
       this._tmpProj.copy(entry.group.position).project(this.camera);
       if (this._tmpProj.z < -1 || this._tmpProj.z > 1) continue;
-      const dx = this._tmpProj.x - ndc.x;
-      const dy = this._tmpProj.y - ndc.y;
-      const dSq = dx * dx + dy * dy;
-      if (dSq < bestDistSq) {
-        bestDistSq = dSq;
+      const dist = Math.hypot(this._tmpProj.x - ndc.x, this._tmpProj.y - ndc.y);
+      if (dist > 0.048) continue;
+      const score = entry.config.type === 'moon' ? dist + 0.012 : dist;
+      if (score < bestScore) {
+        bestScore = score;
         bestId = id;
       }
     }

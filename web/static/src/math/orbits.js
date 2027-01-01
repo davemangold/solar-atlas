@@ -17,7 +17,7 @@
  */
 
 import * as THREE from 'three';
-import { add64, DEG2RAD, sub64 } from './float64.js';
+import { add64, DEG2RAD, normalize64, sub64 } from './float64.js';
 
 export const EARTH_ORBIT_PERIOD_DAYS = 365.256;
 export const BASE_EARTH_ROTATION_SECONDS = 10;
@@ -142,6 +142,32 @@ export function computeOrbitalOffset64(orbit, simOrbitDays = 0) {
     y: P.y * xOrb + Q.y * yOrb,
     z: P.z * xOrb + Q.z * yOrb,
   };
+}
+
+/**
+ * Compute a body's unit orbital velocity direction vector at `simOrbitDays`
+ * (tangent to the Keplerian ellipse in prograde/retrograde direction).
+ *
+ * @param {OrbitElements} orbit
+ * @param {number} [simOrbitDays=0]
+ * @returns {{ x: number, y: number, z: number }}
+ */
+export function computeOrbitalVelocityDir64(orbit, simOrbitDays = 0) {
+  const meanMotion = (Math.PI * 2) / orbit.orbitalPeriodDays;
+  const M = orbit.meanAnomalyDeg * DEG2RAD + meanMotion * simOrbitDays;
+  const E = solveKepler(M, orbit.eccentricity);
+
+  const a = orbit.semiMajorAxis;
+  const b = a * Math.sqrt(1 - orbit.eccentricity * orbit.eccentricity);
+  const vxOrb = -a * Math.sin(E);
+  const vyOrb = b * Math.cos(E);
+
+  const { P, Q } = computeOrbitBasis(orbit);
+  return normalize64({
+    x: P.x * vxOrb + Q.x * vyOrb,
+    y: P.y * vxOrb + Q.y * vyOrb,
+    z: P.z * vxOrb + Q.z * vyOrb,
+  });
 }
 
 /**
@@ -295,5 +321,11 @@ export function updateSystemState(bodies, simOrbitDays = 0, simSpinDays = 0) {
     body.spinAngleRad = spinRad;
     _tmpSpinQuat.setFromAxisAngle(Y_AXIS, spinRad);
     body.orientationQuat.copy(body.tiltQuat).multiply(_tmpSpinQuat);
+
+    if (body.orbit) {
+      body.velocityDir64 = computeOrbitalVelocityDir64(body.orbit, simOrbitDays);
+    } else {
+      body.velocityDir64 = { x: 0, y: 0, z: 0 };
+    }
   }
 }

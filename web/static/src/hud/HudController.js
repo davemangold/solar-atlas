@@ -30,6 +30,7 @@ export class HudController {
 
     this.spaceLabelsEl = document.getElementById('space-labels');
     this.planetBar = document.getElementById('planet-bar');
+    this.satelliteBar = document.getElementById('satellite-bar');
     this.landmarkBar = document.getElementById('landmark-bar');
     this.flightBadge = document.getElementById('flight-badge');
 
@@ -70,6 +71,11 @@ export class HudController {
     this.presetButtons = new Map();
     /** @type {Map<string, HTMLButtonElement>} */
     this.spaceLabelButtons = new Map();
+    /** @type {Map<string, any[]>} */
+    this.moonsByParent = new Map();
+    /** @type {any[]} */
+    this.comets = [];
+    this._indexCatalog();
 
     this._buildPresetButtons();
     this._buildSpaceLabels();
@@ -83,8 +89,32 @@ export class HudController {
     engine.onProjectedBodies((labels) => this._renderSpaceLabels(labels));
   }
 
+  _indexCatalog() {
+    this.moonsByParent.clear();
+    this.comets = [];
+    for (const body of this.engine.getBodies()) {
+      if (body.type === 'moon' && body.orbit?.parentId) {
+        const pid = body.orbit.parentId;
+        if (!this.moonsByParent.has(pid)) {
+          this.moonsByParent.set(pid, []);
+        }
+        this.moonsByParent.get(pid).push(body);
+      } else if (body.type === 'comet') {
+        this.comets.push(body);
+      }
+    }
+  }
+
   _buildPresetButtons() {
     this.planetBar.innerHTML = '';
+    this.presetButtons.clear();
+
+    const addSep = () => {
+      const sep = document.createElement('span');
+      sep.className = 'pill-sep';
+      sep.setAttribute('aria-hidden', 'true');
+      this.planetBar.appendChild(sep);
+    };
 
     // System overview preset placed to the left of Sun
     const systemView = this.engine.getSystemViewConfig();
@@ -110,12 +140,12 @@ export class HudController {
     this.planetBar.appendChild(sysBtn);
     this.presetButtons.set(systemView.id, sysBtn);
 
-    const sep = document.createElement('span');
-    sep.className = 'pill-sep';
-    sep.setAttribute('aria-hidden', 'true');
-    this.planetBar.appendChild(sep);
+    addSep();
 
+    // Primary bodies: Sun, 8 Planets, Dwarf Worlds (Ceres, Pluto)
     for (const body of this.engine.getBodies()) {
+      if (body.type === 'moon' || body.type === 'comet') continue;
+
       const btn = document.createElement('button');
       btn.type = 'button';
       btn.className = 'pill-btn';
@@ -137,6 +167,42 @@ export class HudController {
 
       this.planetBar.appendChild(btn);
       this.presetButtons.set(body.id, btn);
+
+      if (body.type === 'star') {
+        addSep();
+      }
+    }
+
+    // Comets group pill -> flies to 1P/Halley and reveals all prominent comets in sub-bar
+    if (this.comets.length > 0) {
+      addSep();
+      const cometBtn = document.createElement('button');
+      cometBtn.type = 'button';
+      cometBtn.className = 'pill-btn';
+      cometBtn.dataset.bodyId = 'comets';
+      cometBtn.dataset.bodyType = 'comet';
+      cometBtn.title = 'Prominent Solar System Comets (C)';
+
+      const swatch = document.createElement('span');
+      swatch.className = 'pill-swatch';
+      swatch.style.background = '#7ce2ff';
+
+      const label = document.createElement('span');
+      label.textContent = 'Comets';
+
+      cometBtn.appendChild(swatch);
+      cometBtn.appendChild(label);
+      cometBtn.addEventListener('click', () => {
+        const cur = this.engine.getActiveBody();
+        if (this.engine.getViewMode() === 'body' && cur.type === 'comet') {
+          this.engine.flyToBody(cur.id);
+        } else {
+          this.engine.flyToBody(this.comets[0].id);
+        }
+      });
+
+      this.planetBar.appendChild(cometBtn);
+      this.presetButtons.set('comets', cometBtn);
     }
   }
 
@@ -147,6 +213,7 @@ export class HudController {
       const btn = document.createElement('button');
       btn.type = 'button';
       btn.className = 'space-label hidden';
+      btn.dataset.bodyType = body.type;
 
       const dot = document.createElement('span');
       dot.className = 'space-label-dot';
@@ -175,7 +242,10 @@ export class HudController {
       return;
     }
 
-    const earthProj = projected.find((p) => p.id === 'earth');
+    const byId = new Map();
+    for (const p of projected) {
+      byId.set(p.id, p);
+    }
 
     for (const item of projected) {
       const btn = this.spaceLabelButtons.get(item.id);
@@ -185,18 +255,26 @@ export class HudController {
         continue;
       }
 
-      let ox = 14;
-      let oy = -12;
+      // Suppress overlapping moon labels until the user zooms in enough to distinguish them
+      if (item.type === 'moon' && item.parentId) {
+        const parent = byId.get(item.parentId);
+        if (parent && parent.visible) {
+          const screenDist = Math.hypot(item.x - parent.x, item.y - parent.y);
+          if (screenDist < 34) {
+            btn.classList.add('hidden');
+            continue;
+          }
+        }
+      }
+
+      let ox = 13;
+      let oy = -11;
       if (item.id === 'sun') {
         ox = 22;
         oy = -20;
-      } else if (item.id === 'moon' && earthProj && earthProj.visible) {
-        // Offset Moon label gently when close to Earth in screen space to prevent overlap
-        const screenDist = Math.hypot(item.x - earthProj.x, item.y - earthProj.y);
-        if (screenDist < 42) {
-          ox = 14;
-          oy = 12;
-        }
+      } else if (item.type === 'moon') {
+        ox = 10;
+        oy = 8;
       }
 
       btn.classList.remove('hidden');
@@ -204,15 +282,65 @@ export class HudController {
     }
   }
 
+  _renderSatelliteBar(caption, items, activeId) {
+    if (!this.satelliteBar) return;
+    if (!items || items.length === 0) {
+      this.satelliteBar.innerHTML = '';
+      this.satelliteBar.classList.add('hidden');
+      return;
+    }
+
+    this.satelliteBar.innerHTML = '';
+    this.satelliteBar.classList.remove('hidden');
+
+    const cap = document.createElement('span');
+    cap.className = 'bar-caption';
+    cap.textContent = caption;
+    this.satelliteBar.appendChild(cap);
+
+    for (const body of items) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'pill-btn sub-pill';
+      btn.dataset.bodyId = body.id;
+      btn.dataset.bodyType = body.type;
+      btn.classList.toggle('active', body.id === activeId);
+
+      const swatch = document.createElement('span');
+      swatch.className = 'pill-swatch';
+      swatch.style.background = body.swatch;
+
+      const label = document.createElement('span');
+      label.textContent = body.name;
+
+      btn.appendChild(swatch);
+      btn.appendChild(label);
+      btn.addEventListener('click', () => {
+        this.engine.flyToBody(body.id);
+      });
+
+      this.satelliteBar.appendChild(btn);
+    }
+  }
+
   _syncViewUI(viewMode, bodyId) {
     const isSystemView = viewMode === 'system';
-    const activePresetId = isSystemView ? this.engine.getSystemViewConfig().id : bodyId;
+    const body = this.engine.getActiveBody();
+    const activePresetId = isSystemView
+      ? this.engine.getSystemViewConfig().id
+      : body.type === 'comet'
+      ? 'comets'
+      : bodyId;
+    const parentHighlightId =
+      !isSystemView && body.type === 'moon' ? body.orbit?.parentId || null : null;
 
     for (const [id, btn] of this.presetButtons) {
       btn.classList.toggle('active', id === activePresetId);
+      btn.classList.toggle('parent-active', id === parentHighlightId);
     }
 
     if (isSystemView) {
+      this._renderSatelliteBar('', [], null);
       if (this.exaggerationGroup) this.exaggerationGroup.classList.add('disabled');
       this.exaggerationSlider.disabled = true;
       if (this.layerGroup) this.layerGroup.classList.add('disabled');
@@ -234,14 +362,28 @@ export class HudController {
       return;
     }
 
-    const body = this.engine.getActiveBody();
+    // Contextual secondary bar: moons of the active planetary system, or comets roster
+    if (body.type === 'comet') {
+      this._renderSatelliteBar('COMETS', this.comets, body.id);
+    } else {
+      const systemPlanetId = body.type === 'moon' ? body.orbit?.parentId : body.id;
+      const moons = systemPlanetId ? this.moonsByParent.get(systemPlanetId) || [] : [];
+      if (moons.length > 0) {
+        const parentBody = this.engine.getBodies().find((b) => b.id === systemPlanetId);
+        const cap = parentBody ? `${parentBody.name.toUpperCase()} MOONS` : 'MOONS';
+        this._renderSatelliteBar(cap, moons, body.id);
+      } else {
+        this._renderSatelliteBar('', [], null);
+      }
+    }
+
     const globe = this.engine.getActiveGlobe();
-    const isStar = body.type === 'star';
+    const hasDem = Boolean(body.dem);
 
     if (this.exaggerationGroup) {
-      this.exaggerationGroup.classList.toggle('disabled', isStar);
+      this.exaggerationGroup.classList.toggle('disabled', !hasDem);
     }
-    this.exaggerationSlider.disabled = isStar;
+    this.exaggerationSlider.disabled = !hasDem;
 
     if (this.layerGroup) {
       this.layerGroup.classList.remove('disabled');
@@ -249,7 +391,12 @@ export class HudController {
     this.layerSelect.disabled = false;
 
     if (this.layerLabel) {
-      this.layerLabel.textContent = isStar ? 'Solar Spectrum' : 'Surface Layer';
+      this.layerLabel.textContent =
+        body.type === 'star'
+          ? 'Solar Spectrum'
+          : body.type === 'comet'
+          ? 'Comet View'
+          : 'Surface Layer';
     }
 
     this.landmarkBar.innerHTML = '';
@@ -343,7 +490,18 @@ export class HudController {
       this.engine.setSimSpeed(1.0);
     });
 
-    // Keyboard shortcuts: 0/S/G System, 1-N bodies, Space Play/Pause, [/] speed, R reset
+    // Keyboard shortcuts: 0/S/G System, 1=Sun, 2-9=Mercury..Neptune, C=Comets, Space=Play, [/]=Speed, R=Reset
+    const quickKeys = [
+      'sun',
+      'mercury',
+      'venus',
+      'earth',
+      'mars',
+      'jupiter',
+      'saturn',
+      'uranus',
+      'neptune',
+    ];
     window.addEventListener('keydown', (e) => {
       if (e.target instanceof HTMLInputElement || e.target instanceof HTMLSelectElement) return;
 
@@ -359,6 +517,12 @@ export class HudController {
         this.engine.flyToSystem();
         return;
       }
+      if (e.key === 'c' || e.key === 'C') {
+        if (this.comets.length > 0) {
+          this.engine.flyToBody(this.comets[0].id);
+        }
+        return;
+      }
       if (e.key === '[') {
         this.engine.setSimSpeed(this.engine.getSimState().speed / 2);
         return;
@@ -368,10 +532,9 @@ export class HudController {
         return;
       }
 
-      const bodies = this.engine.getBodies();
       const idx = parseInt(e.key, 10) - 1;
-      if (!Number.isNaN(idx) && idx >= 0 && idx < bodies.length) {
-        this.engine.flyToBody(bodies[idx].id);
+      if (!Number.isNaN(idx) && idx >= 0 && idx < quickKeys.length) {
+        this.engine.flyToBody(quickKeys[idx]);
       } else if (e.key === 'r' || e.key === 'R') {
         if (this.engine.getViewMode() === 'system') {
           this.engine.flyToSystem();
@@ -404,6 +567,8 @@ export class HudController {
       this.telTiles.textContent = tel.simPlaying ? 'ORBITING LIVE' : 'SYSTEM OVERVIEW';
     } else if (tel.bodyType === 'star') {
       this.telTiles.textContent = tel.localReady ? 'SOLAR PLASMA' : 'SOLAR PROXY';
+    } else if (tel.bodyType === 'comet') {
+      this.telTiles.textContent = tel.localReady ? 'COMET NUCLEUS' : 'COMET COMA';
     } else {
       this.telTiles.textContent =
         tel.visibleTiles > 0 ? `TILES ${tel.visibleTiles} (z${tel.maxZoom})` : 'SPACE PROXY';

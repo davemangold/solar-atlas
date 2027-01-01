@@ -1,6 +1,6 @@
 # Solar System Architecture & Compressed Scale Model
 
-Solar Atlas combines **Outer Wilds–inspired compressed interplanetary scale** with **real geodetic terrain data and Keplerian orbital geometry** in Float64 meters.
+Solar Atlas combines an **Outer Wilds–inspired compressed interplanetary scale** with **real NASA/USGS/ESA planetary imagery, global laser/radar/stereo elevation models, and J2000 Keplerian orbital mechanics** in Float64 meters across **25 celestial bodies**: the **Sun**, all **8 planets**, **2 dwarf planets** (Ceres, Pluto), **11 prominent moons**, and **3 famous comets**.
 
 ## Coordinate Frame
 
@@ -8,61 +8,67 @@ Solar Atlas combines **Outer Wilds–inspired compressed interplanetary scale** 
 - **XZ Plane (`y = 0`)**: Earth's orbital plane (the Ecliptic, inclination `0.000°`).
 - **`+Y` Axis**: Ecliptic North. All prograde orbits run counter-clockwise when viewed from `+Y`.
 - **`+X` / `-Z` Axes**: Ecliptic longitude `0°` (Vernal Equinox direction) and `+90°`, respectively.
-- **Floating Origin Rendering**:
-  - **Pass 1 (`SpaceScene`)**: Positions all bodies and orbital paths relative to `cameraWorldPos64`, scaled by `SPACE_SCALE = 1e-6` (`1 unit = 1,000 km`), with camera `near = 0.1`, `far = 90,000` (`90,000,000 km` headroom).
-  - **Pass 2 (`LocalScene`)**: Centers only the active body at `(0, 0, 0)` in true Float64 meters for jitter-free high-res terrain and close-up solar detail.
+- **Floating-Origin Two-Pass Rendering**:
+  - **Pass 1 (`SpaceScene`)**: Positions all 25 bodies, planetary rings, comet tails, and 3D Keplerian orbital paths relative to `cameraWorldPos64`, scaled by `SPACE_SCALE = 1e-6` (`1 unit = 1,000 km`), with camera `near = 0.1`, `far = 160,000` (`160,000,000 km` headroom) and starfield radius `82,000`.
+  - **Pass 2 (`LocalScene`)**: Centers only the active body at `(0, 0, 0)` in true Float64 meters with altitude-adaptive clip planes (`near` down to `5 m` for small moons/comets; `far` scaled up to `4.5×` radius for ringed planets and `50×` radius for comet plumes).
 
-## Full Solar System Scale & Reserved Orbital Slots
+## Full 25-Body Solar System Catalog (`web/static/src/config/bodies.js`)
 
-Planetary and lunar radii remain **true-to-life in meters** so real-world DEMs, elevation relief, and altitudes stay physically faithful. Only the Sun's visual radius (`82,000 km`, larger than Jupiter's `69,911 km`) and interplanetary semi-major axes are compressed.
+Planetary, dwarf-world, lunar, and comet radii are **true-to-life in meters** so real NASA/USGS/ESA DEMs, altitudes, and surface topography stay physically faithful. Only the Sun's visual radius (`82,000 km`, larger than Jupiter's `69,911 km`) and interplanetary semi-major axes are compressed into clean orbital corridors:
 
-Defined in `SOLAR_SYSTEM_SLOTS` (`web/static/src/config/bodies.js`), leaving non-overlapping corridors (including eccentricity and moon Hill spheres) for all 8 planets and major moons:
-
-| Body | Status | Radius (km) | Compressed SMA (km) | Inclination (J2000) | Sidereal Period (days) | Notes |
-| --- | --- | ---: | ---: | ---: | ---: | --- |
-| **Sun** | Active | 82,000 *(real: 695,700)* | 0 | — | — | Radiant procedural star; corona extends to `1.9×` radius |
-| Mercury | Reserved | 2,440 | 280,000 | 7.005° | 87.97 | Perihelion (~222k km) clears Sun's outer corona |
-| Venus | Reserved | 6,052 | 470,000 | 3.395° | 224.70 | Clears Mercury aphelion and Earth/Moon system |
-| **Earth** | Active | 6,371 | 680,000 | **0.000°** | 365.256 | Ecliptic reference plane (`y = 0`) |
-| **Moon** *(Earth)* | Active | 1,737.4 | 42,000 *(parent: Earth)* | **5.145°** | 27.322 | Inclined lunar orbit anchored to Earth's live position |
-| **Mars** | Active | 3,389.5 | 960,000 | **1.850°** | 686.98 | Eccentric (`e = 0.0934`) orbit; room for Phobos/Deimos |
-| Asteroid Belt | Reserved | — | 1,150,000–1,380,000 | — | — | Corridor for belt & Ceres |
-| Jupiter | Reserved | 69,911 | 1,850,000 | 1.303° | 4,332.59 | ~500k km Hill corridor for Galilean moons |
-| Saturn | Reserved | 58,232 | 2,850,000 | 2.489° | 10,759.22 | Corridor for ring system + Enceladus/Titan |
-| Uranus | Reserved | 25,362 | 3,850,000 | 0.773° | 30,688.5 | Outer ice giant corridor + major moons |
-| Neptune | Reserved | 24,622 | 4,850,000 | 1.770° | 60,182.0 | Outer corridor + Triton (total diameter ~9.7M km) |
+| Body | Type | Parent | Radius (km) | Compressed SMA (km) | Inclination (J2000) | Period (days) | Imagery & 3D Elevation Data |
+| --- | --- | --- | ---: | ---: | ---: | ---: | --- |
+| **Sun** | Star | — | 82,000 *(real 695,700)* | 0 | — | — | Procedural photosphere (Visible, H-Alpha, SDO 171 Å EUV), volumetric corona, 3D prominences |
+| **Mercury** | Planet | Sun | 2,439.7 | 280,000 | 7.005° | 87.97 | Live NASA Trek MESSENGER Enhanced Color / 166m BDR + **USGS MESSENGER 665m Global DEM** |
+| **Venus** | Planet | Sun | 6,051.8 | 470,000 | 3.395° | 224.70 | Live NASA Trek Magellan SAR (4.6 km & 75 m) + Cloud Deck + **USGS Magellan Global DEM**; retrograde spin |
+| **Earth** | Planet | Sun | 6,371.0 | 680,000 | 0.000° | 365.256 | Live ESRI World Imagery / EOX Sentinel-2 + **AWS Terrarium RGB DEM tiles** |
+| **Moon** | Moon | Earth | 1,737.4 | 42,000 | 5.145° | 27.322 | Live NASA Trek LRO WAC + **NASA PDS LRO LOLA Global DEM**; tidally locked |
+| **Mars** | Planet | Sun | 3,389.5 | 960,000 | 1.850° | 686.98 | Live NASA Trek Viking Color / MOLA Relief + **NASA PDS MGS MOLA Global DEM** |
+| **Phobos** | Moon | Mars | 11.27 | 14,500 | 25.19° *(eq.)* | 0.319 | Live NASA Trek Mars Express 4m Ortho / Viking + **USGS/ESA HRSC Global DEM**; tidally locked |
+| **Ceres** | Dwarf | Sun | 469.73 | 1,260,000 | 10.593° | 1,681.63 | NASA Dawn FC Global Mosaic + live NASA Trek Dawn Relief + **USGS Dawn HAMO Global DEM** |
+| **Jupiter** | Planet | Sun | 69,911.0 | 1,850,000 | 1.303° | 4,332.59 | NASA Cassini Global Mosaic (`jupiter_cassini.jpg`) |
+| **Io** | Moon | Jupiter | 1,821.6 | 135,000 | 3.13° *(eq.)* | 1.769 | Live NASA Trek Voyager/Galileo Color & DEM Hillshade; tidally locked |
+| **Europa** | Moon | Jupiter | 1,560.8 | 195,000 | 3.13° *(eq.)* | 3.551 | Live NASA Trek Voyager/Galileo 270m & 500m Color; tidally locked |
+| **Ganymede** | Moon | Jupiter | 2,634.1 | 270,000 | 3.13° *(eq.)* | 7.155 | Live NASA Trek Voyager/Galileo/Juno 359m Global Mosaic; tidally locked |
+| **Callisto** | Moon | Jupiter | 2,410.3 | 355,000 | 3.13° *(eq.)* | 16.689 | NASA/USGS Voyager & Galileo Global Mosaic (`callisto_usgs.jpg`); tidally locked |
+| **Saturn** | Planet | Sun | 58,232.0 | 2,850,000 | 2.489° | 10,759.22 | Cassini Global Map + **3D Cassini Ring System** (`saturn_ring_alpha.png`) with real planet shadow |
+| **Enceladus** | Moon | Saturn | 252.1 | 180,000 | 26.73° *(eq.)* | 1.370 | Live NASA Trek Cassini 100m Color, HPF & 375m Relief; orbits in Saturn's ring plane |
+| **Titan** | Moon | Saturn | 2,574.73 | 275,000 | 26.73° *(eq.)* | 15.945 | Live NASA Trek Cassini VIMS Color & ISS Global + thick golden haze atmosphere |
+| **Iapetus** | Moon | Saturn | 734.5 | 365,000 | 18.00° | 79.322 | Live NASA Trek Cassini/Voyager Global Mosaic; tidally locked |
+| **Uranus** | Planet | Sun | 25,362.0 | 3,850,000 | 0.773° | 30,688.5 | Voyager 2 Atmosphere + **97.77° sideways obliquity** + vertical icy ring system |
+| **Titania** | Moon | Uranus | 788.4 | 145,000 | 97.77° *(eq.)* | 8.706 | NASA/USGS Voyager 2 Global Mosaic (`titania_usgs.jpg`); orbits in Uranus's vertical ring plane |
+| **Neptune** | Planet | Sun | 24,622.0 | 4,850,000 | 1.770° | 60,182.0 | Voyager 2 Atmosphere + faint icy ring system |
+| **Triton** | Moon | Neptune | 1,353.4 | 165,000 | **156.885°** *(retro.)* | 5.877 | NASA/USGS Voyager 2 Global Mosaic (`triton_usgs.jpg`); real retrograde captured orbit |
+| **Pluto** | Dwarf | Sun | 1,188.3 | 5,750,000 | 17.160° | 90,560.0 | NASA New Horizons Color Mosaic (`pluto_newhorizons.jpg`) + **USGS New Horizons 300m Global DEM**; retrograde spin |
+| **1P/Halley** | Comet | Sun | 5.5 | 2,650,000 | **162.26°** *(retro.)* | 27,510.0 | Sculpted peanut nucleus (Giotto), coma + twin anti-sunward ion & swept dust tails (`e = 0.875`) |
+| **67P/C–G** | Comet | Sun | 2.1 | 1,450,000 | 7.04° | 2,352.0 | Sculpted bilobed contact-binary nucleus (ESA Rosetta), active coma & tails (`e = 0.641`) |
+| **Hale–Bopp** | Comet | Sun | 30.0 | 3,300,000 | **89.43°** | 45,000.0 | Rugged irregular active nucleus + dramatic high-inclination great coma & twin tails (`e = 0.865`) |
 
 ## Keplerian Orbits, Axial Rotation & Accelerated Physics (`web/static/src/math/orbits.js`)
 
-- Each orbiting body stores real J2000 elements (`parentId`, `eccentricity`, `inclinationDeg`, `ascendingNodeDeg`, `argPeriapsisDeg`, `meanAnomalyDeg`, `orbitalPeriodDays`) plus its compressed `semiMajorAxis`, alongside realistic axial obliquity and sidereal rotation periods:
-  - **Sun**: `7.25°` axial tilt; held rotationally static during orbital playback (`rotationPeriodDays: 0`) so only its procedural boiling plasma and coronal streamers animate.
-  - **Earth**: `23.439°` axial tilt (creating natural seasons along its orbit), `1.0` Earth rotation baseline (`10.0 s` at `1×`), `365.256`-day orbit (`3600 s` at `1×`).
-  - **Moon**: `1.542°` axial tilt, `27.3217`-day orbit (`269.3 s` at `1×`), tidally locked so the lunar Near Side (`lon = 0°`, `+Z`) continuously faces Earth.
-  - **Mars**: `25.19°` axial tilt, `1.02876` Earth sidereal days (`10.29 s` at `1×`), `686.98`-day orbit (`6771 s` at `1×`).
+- Regular moons (Phobos, Io, Europa, Ganymede, Callisto, Enceladus, Titan, Titania) align their orbital ascending node (`(tiltAzimuthDeg - 90) mod 360`) and inclination to their parent planet's tilted equatorial/ring plane, so moons orbit cleanly inside Saturn's rings and Uranus's sideways equatorial plane.
+- Retrograde dynamics are preserved faithfully: **Venus**, **Uranus**, and **Pluto** spin retrograde; **Triton** (`156.885°`) and **1P/Halley** (`162.26°`) orbit retrograde; all 11 moons are tidally locked to their parent planets; the **Sun** remains rotationally fixed during playback (`rotationPeriodDays: 0`) so only its procedural solar plasma and corona animate.
 - **Accelerated Time Scale & Speed Control**:
   - `1×` baseline: `BASE_EARTH_ROTATION_SECONDS = 10` (`BASE_SPIN_DAYS_PER_SEC = 0.1`), `BASE_EARTH_ORBIT_SECONDS = 3600` (`BASE_ORBIT_DAYS_PER_SEC = 365.256 / 3600`).
-  - Logarithmic speed control spans **`0.01×` (`100×` slower)** to **`100×` (`100×` faster)**:
-    - At `0.01×`: Earth rotation = `1,000 s`, Earth orbit = `360,000 s`.
-    - At `100×`: Earth rotation = `0.10 s`, Moon orbit = `2.69 s`, Earth orbit = `36.0 s`, Mars orbit = `67.7 s`.
-- `updateSystemState(BODIES, simOrbitDays, simSpinDays)` resolves parent-before-child positions and body-to-world orientation quaternions (`tiltQuat * spinQuat`) in place every frame while playing, and `spaceScene.refreshOrbitTrails(simOrbitDays)` updates prograde trail highlights live.
-- `FlightController` orbits planets in their inertial tilted equatorial frame (`body.tiltQuat`), so continents spin smoothly West → East beneath a steady camera while moving-target Bezier flights dynamically track orbiting worlds up to `100×` speed.
+  - Logarithmic speed control spans **`0.01×` (`100×` slower)** to **`100×` (`100×` faster)**.
+- `updateSystemState(BODIES, simOrbitDays, simSpinDays)` resolves parent-before-child positions, instantaneous orbital velocity directions (`velocityDir64`, used to sweep comet dust tails along their orbital wake), and body-to-world orientation quaternions (`tiltQuat * spinQuat`) every frame while playing.
 
-## System View (`SYSTEM_VIEW`)
+## Planetary Rings (`RingRenderer.js`) & Comets (`CometRenderer.js`)
 
-- First-class heliocentric overview preset placed to the left of **Sun** in the preset bar (`System | Sun, Earth, Moon, Mars`), anchored at `(0, 0, 0)` with four quick-jump vantages (**Oblique Ecliptic**, **Top-Down North**, **Edge-On Planes**, **Inner System**) and zoom range `320,000 km` – `12,000,000 km`.
-- Renders the entire Solar System in Pass 1 (`SpaceScene`) with constant screen-size glowing locator beacons (auto-fading as worlds grow large on approach), 60fps projected clickable labels, and generous screen-space beacon picking so clicking any moving world dives smoothly into its orbit.
+- **Planetary Rings (`RingRenderer.js`)**: Shared across Pass 1 proxies and Pass 2 `QuadtreeGlobe` scenes. Renders radial-UV equatorial ring disks using either an embedded RGBA Cassini ring profile (`saturn_ring_alpha.png`) or multi-band procedural icy rings (Uranus & Neptune), with analytical planet-shadow umbra casting in planet-local normalized space and ACES tone-mapped sRGB output.
+- **Comets (`CometRenderer.js`)**:
+  - **Pass 1 (`createCometSpaceVisuals`)**: Pickable irregular nucleus + luminous radial coma sprite + twin crossed-ribbon volumetric tails (strictly anti-sunward cyan plasma ion tail + orbital-velocity-swept golden dust tail) whose length and brilliance scale dynamically with solar proximity (peaking near perihelion).
+  - **Pass 2 (`CometGlobe`)**: High-detail sculpted irregular 3D nucleus (Giotto peanut for 1P/Halley, Rosetta bilobed contact binary for 67P/C–G, rugged active body for Hale–Bopp) spinning inside a local outgassing coma and streaming plumes.
 
-## Radiant Sun & Heliocentric Lighting (`SunRenderer.js`)
+## System View (`SYSTEM_VIEW`) & Hierarchical Navigation
 
-- **Procedural Sun (`SunRenderer.js`)**: Shared across Pass 1 (space proxy) and Pass 2 (`SunGlobe`) for an invisible transition:
-  - Animated boiling photosphere powered by a shared `256×256` RGBA tileable 3D noise `DataTexture` (2-lookup domain warp + single 5-octave orthonormal-rotated multi-scale fBM = 7 hardware-bilinear texture lookups per pixel across all 3 spectral modes: `Photosphere Visible`, `Chromosphere H-Alpha`, `Extreme UV SDO 171 Å`).
-  - Distance-invariant volumetric corona shader using ray closest-approach impact parameter (`1.0` at limb -> `0.0` at `1.9×` radius) with outer-edge early discard and 2 texture-backed 3D streamer lookups.
-  - 6 animated 3D magnetic prominence loops arching off active solar regions.
-  - Wide-angle starlight glare halo sprite in `SpaceScene` that softens smoothly on close approach.
-- **Physical Lighting**:
-  - Pass 1 uses a zero-decay `THREE.PointLight` locked to the Sun's floating-origin position, lighting every planet/moon from the true Sun direction with exact Pass 2 irradiance parity.
-  - Pass 2 computes `normalize(sun.position64 - activeBody.position64)` for its `DirectionalLight` and atmosphere scattering uniform `uSunDir`.
+- **System View**: Anchored at `(0, 0, 0)` with zoom range `320,000 km` – `28,000,000 km` and five quick-jump vantages (**Full System**, **Inner Planets**, **Outer Giants**, **Top-Down North**, **Edge-On Planes**). Moon labels stay unobtrusively hidden when overlapping their parent planet (`< 34 px` screen separation) and reveal smoothly as you zoom into a planetary system.
+- **Two-Tier HUD (`HudController.js`)**:
+  - Primary bar: `System` | `Sun` | `Mercury` through `Pluto` (including `Ceres`) | `Comets`.
+  - Contextual secondary bar (`#satellite-bar`): Automatically displays the active planetary system's moons (e.g., `JUPITER MOONS: Io · Europa · Ganymede · Callisto`) or the 3 comets (`1P/Halley · 67P/C–G · Hale–Bopp`), while keeping `Terrain Relief` enabled exclusively on bodies with real 3D elevation models.
 
-## Next Expansions
+## Data Sources & Attribution
 
-- Populate reserved orbital slots in `SOLAR_SYSTEM_SLOTS` (Mercury, Venus, Jupiter + Galilean moons, Saturn + rings + Titan, Uranus, Neptune + Triton) using real open planetary imagery/DEM datasets.
+- **Live WMTS Planetary Tiles**: NASA Solar System Treks (`trek.nasa.gov`: Mercury, Venus, Moon, Mars, Phobos, Ceres, Io, Europa, Ganymede, Enceladus, Titan, Iapetus), ESRI World Imagery, EOX Sentinel-2 Cloudless, and AWS Open Terrain Tiles.
+- **Global Terrarium DEMs (embedded in `web/static/assets/`)**: Derived from official USGS Astrogeology Science Center & NASA PDS global digital elevation models (MESSENGER 665m Mercury DEM, Magellan Global Venus Topography, LRO LOLA Moon DEM, MGS MOLA Mars DEM, ESA/USGS Mars Express HRSC Phobos DEM, Dawn FC HAMO Ceres DTM, New Horizons 300m Pluto DEM).
+- **Embedded Global Maps (`web/static/assets/maps/`)**: Public-domain NASA/JPL/USGS mission mosaics (Dawn Ceres, Cassini Jupiter, Voyager/Galileo Callisto, Voyager 2 Titania & Triton, New Horizons Pluto) and **Solar System Scope** planetary/ring textures (`venus_clouds.jpg`, `saturn_cassini.jpg`, `saturn_ring_alpha.png`, `uranus.jpg`, `neptune.jpg`) licensed under **CC BY 4.0** (https://www.solarsystemscope.com/textures/).

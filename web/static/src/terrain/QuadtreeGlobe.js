@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { sampleElevationGrid } from '../math/elevation.js';
 import { createAtmosphereMesh } from '../engine/Atmosphere.js';
+import { createPlanetaryRingMesh } from '../engine/RingRenderer.js';
 import {
   buildTileGeometry,
   computeTileBounds,
@@ -83,8 +84,21 @@ export class QuadtreeGlobe {
       this.group.add(this.polarCaps);
     }
 
-    this.atmosphere = createAtmosphereMesh(body.radius, body.atmosphere, sunDir);
-    this.group.add(this.atmosphere);
+    this.atmosphere = body.atmosphere
+      ? createAtmosphereMesh(body.radius, body.atmosphere, sunDir)
+      : null;
+    if (this.atmosphere) {
+      this.group.add(this.atmosphere);
+    }
+
+    this.ringMesh = body.rings
+      ? createPlanetaryRingMesh(body.radius, body.rings, sunDir)
+      : null;
+    if (this.ringMesh) {
+      this.group.add(this.ringMesh);
+    }
+    this._sunDirWorld = sunDir.clone().normalize();
+    this._sunDirLocal = sunDir.clone().normalize();
 
     /** @type {TileNode[]} */
     this.roots = [];
@@ -142,7 +156,25 @@ export class QuadtreeGlobe {
 
   /** @param {THREE.Vector3} dir */
   setSunDirection(dir) {
-    this.atmosphere.material.uniforms.uSunDir.value.copy(dir).normalize();
+    this._sunDirWorld.copy(dir).normalize();
+    if (this.atmosphere) {
+      this.atmosphere.material.uniforms.uSunDir.value.copy(this._sunDirWorld);
+    }
+    if (this.ringMesh) {
+      this._sunDirLocal.copy(this._sunDirWorld);
+      if (this.body.orientationQuat) {
+        this._invQuat.copy(this.body.orientationQuat).invert();
+        this._sunDirLocal.applyQuaternion(this._invQuat);
+      }
+      this.ringMesh.material.uniforms.uSunDirLocal.value.copy(this._sunDirLocal);
+    }
+  }
+
+  /** @param {number} intensity */
+  setAmbientIntensity(intensity) {
+    if (this.ringMesh) {
+      this.ringMesh.material.uniforms.uAmbient.value = intensity;
+    }
   }
 
   /** @param {number} value */
@@ -247,7 +279,13 @@ export class QuadtreeGlobe {
     const camDirZ = camPos.z / (camDist || 1);
 
     const altRatio = (camDist - this.body.radius) / this.body.radius;
-    this.atmosphere.material.uniforms.uAltRatio.value = Math.max(0, altRatio);
+    if (this.atmosphere) {
+      this.atmosphere.material.uniforms.uAltRatio.value = Math.max(0, altRatio);
+    }
+    if (this.ringMesh) {
+      this._sunDirLocal.copy(this._sunDirWorld).applyQuaternion(this._invQuat);
+      this.ringMesh.material.uniforms.uSunDirLocal.value.copy(this._sunDirLocal);
+    }
 
     // Horizon culling threshold from sphere center (generous margin for tall peaks on the limb)
     const cosHorizon = Math.min(1, this.body.radius / Math.max(this.body.radius + 1, camDist));
@@ -353,8 +391,25 @@ export class QuadtreeGlobe {
     }
   }
 
+  _sliceEquirectangularTile(img, z, x, y) {
+    const cols = 1 << (z + 1);
+    const rows = 1 << z;
+    const sx = (x / cols) * img.width;
+    const sy = (y / rows) * img.height;
+    const sw = img.width / cols;
+    const sh = img.height / rows;
+    const size = Math.min(512, Math.max(256, Math.round(Math.max(sw, sh))));
+    const canvas = document.createElement('canvas');
+    canvas.width = size;
+    canvas.height = size;
+    const ctx = canvas.getContext('2d');
+    ctx.drawImage(img, sx, sy, sw, sh, 0, 0, size, size);
+    return canvas;
+  }
+
   /**
-   * Fetch imagery + DEM (with ancestor fallback past demMaxZoom) and build RTC terrain mesh.
+   * Fetch imagery + optional DEM (with ancestor fallback past demMaxZoom) and build RTC terrain mesh.
+   * Supports both live WMTS tile layers (`layer.url`) and embedded global maps (`layer.singleMap`).
    * @param {TileNode} node
    * @param {number} priority
    */
@@ -364,59 +419,63 @@ export class QuadtreeGlobe {
     node.generation = gen;
 
     const layer = this.getActiveImageryLayer();
-    const imgUrl = layer.url(node.z, node.x, node.y);
+    const imgPromise = layer.singleMap
+      ? this.tileCache
+          .fetchGlobalImage(layer.singleMap, this.body.id)
+          .then((img) => this._sliceEquirectangularTile(img, node.z, node.x, node.y))
+      : this.tileCache.fetchImage(layer.url(node.z, node.x, node.y), priority, this.body.id);
 
-    // Compute DEM source URL and UV sub-rect
-    let demUrl;
-    let uvRect;
-    let pinnedDem = false;
+    // Compute optional DEM promise and UV sub-rect
+    let uvRect = { u0: 0, v0: 0, uSpan: 1, vSpan: 1 };
+    let demPromise = Promise.resolve(null);
 
-    if (this.body.dem.mode === 'global-terrarium') {
-      // Sample tile's exact equirectangular footprint from the planet's lossless global laser altimetry DEM
-      const cols = 1 << (node.z + 1);
-      const rows = 1 << node.z;
-      demUrl = this.body.dem.url(0, 0, 0);
-      uvRect = {
-        u0: node.x / cols,
-        v0: node.y / rows,
-        uSpan: 1 / cols,
-        vSpan: 1 / rows,
-      };
-      pinnedDem = true;
-    } else {
-      // Tiled Terrarium DEM (Earth): sample exact tile or ancestor tile past dem.maxZoom
-      const demMaxZ = this.body.dem.maxZoom;
-      let dz = node.z;
-      let dx = node.x;
-      let dy = node.y;
-      uvRect = { u0: 0, v0: 0, uSpan: 1, vSpan: 1 };
+    if (this.body.dem) {
+      let demUrl;
+      let pinnedDem = false;
 
-      if (node.z > demMaxZ) {
-        const shift = node.z - demMaxZ;
-        dz = demMaxZ;
-        dx = node.x >> shift;
-        dy = node.y >> shift;
-        const span = 1 / (1 << shift);
+      if (this.body.dem.mode === 'global-terrarium') {
+        const cols = 1 << (node.z + 1);
+        const rows = 1 << node.z;
+        demUrl = this.body.dem.url(0, 0, 0);
         uvRect = {
-          u0: (node.x - (dx << shift)) * span,
-          v0: (node.y - (dy << shift)) * span,
-          uSpan: span,
-          vSpan: span,
+          u0: node.x / cols,
+          v0: node.y / rows,
+          uSpan: 1 / cols,
+          vSpan: 1 / rows,
         };
-      }
-      demUrl = this.body.dem.url(dz, dx, dy);
-    }
+        pinnedDem = true;
+      } else {
+        const demMaxZ = this.body.dem.maxZoom;
+        let dz = node.z;
+        let dx = node.x;
+        let dy = node.y;
 
-    Promise.all([
-      this.tileCache.fetchImage(imgUrl, priority, this.body.id),
-      this.tileCache.fetchDemField(
+        if (node.z > demMaxZ) {
+          const shift = node.z - demMaxZ;
+          dz = demMaxZ;
+          dx = node.x >> shift;
+          dy = node.y >> shift;
+          const span = 1 / (1 << shift);
+          uvRect = {
+            u0: (node.x - (dx << shift)) * span,
+            v0: (node.y - (dy << shift)) * span,
+            uSpan: span,
+            vSpan: span,
+          };
+        }
+        demUrl = this.body.dem.url(dz, dx, dy);
+      }
+
+      demPromise = this.tileCache.fetchDemField(
         demUrl,
         this.body.dem.clampSeaLevel,
         pinnedDem ? -2000 : priority + 2,
         this.body.id,
         pinnedDem
-      ),
-    ])
+      );
+    }
+
+    Promise.all([imgPromise, demPromise])
       .then(([img, demField]) => {
         if (gen !== this.generation) return;
 

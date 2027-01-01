@@ -105,11 +105,22 @@ func TestEmbeddedStaticAssets(t *testing.T) {
 		{path: "/src/math/orbits.js", wantCT: "javascript", minBodySize: 500},
 		{path: "/src/engine/MultiPlanetEngine.js", wantCT: "javascript", minBodySize: 500},
 		{path: "/src/engine/SunRenderer.js", wantCT: "javascript", minBodySize: 500},
+		{path: "/src/engine/RingRenderer.js", wantCT: "javascript", minBodySize: 500},
+		{path: "/src/engine/CometRenderer.js", wantCT: "javascript", minBodySize: 500},
 		{path: "/src/terrain/QuadtreeGlobe.js", wantCT: "javascript", minBodySize: 500},
 		{path: "/vendor/three.module.min.js", wantCT: "javascript", minBodySize: 10000},
 		{path: "/vendor/three.core.min.js", wantCT: "javascript", minBodySize: 10000},
+		{path: "/assets/mercury_messenger_dem.png", wantCT: "image/png", wantPrefix: []byte{0x89, 'P', 'N', 'G'}, minBodySize: 100000},
+		{path: "/assets/venus_magellan_dem.png", wantCT: "image/png", wantPrefix: []byte{0x89, 'P', 'N', 'G'}, minBodySize: 100000},
 		{path: "/assets/moon_lola_dem.png", wantCT: "image/png", wantPrefix: []byte{0x89, 'P', 'N', 'G'}, minBodySize: 100000},
 		{path: "/assets/mars_mola_dem.png", wantCT: "image/png", wantPrefix: []byte{0x89, 'P', 'N', 'G'}, minBodySize: 100000},
+		{path: "/assets/phobos_hrsc_dem.png", wantCT: "image/png", wantPrefix: []byte{0x89, 'P', 'N', 'G'}, minBodySize: 50000},
+		{path: "/assets/ceres_dawn_dem.png", wantCT: "image/png", wantPrefix: []byte{0x89, 'P', 'N', 'G'}, minBodySize: 100000},
+		{path: "/assets/pluto_newhorizons_dem.png", wantCT: "image/png", wantPrefix: []byte{0x89, 'P', 'N', 'G'}, minBodySize: 100000},
+		{path: "/assets/maps/jupiter_cassini.jpg", wantCT: "image/jpeg", wantPrefix: []byte{0xff, 0xd8, 0xff}, minBodySize: 50000},
+		{path: "/assets/maps/saturn_cassini.jpg", wantCT: "image/jpeg", wantPrefix: []byte{0xff, 0xd8, 0xff}, minBodySize: 50000},
+		{path: "/assets/maps/saturn_ring_alpha.png", wantCT: "image/png", wantPrefix: []byte{0x89, 'P', 'N', 'G'}, minBodySize: 5000},
+		{path: "/assets/maps/pluto_newhorizons.jpg", wantCT: "image/jpeg", wantPrefix: []byte{0xff, 0xd8, 0xff}, minBodySize: 50000},
 	}
 
 	for _, tc := range assetCases {

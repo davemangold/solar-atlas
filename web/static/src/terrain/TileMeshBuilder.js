@@ -64,7 +64,9 @@ export function computeTileBounds(body, z, x, y) {
     const d = Math.hypot(c.x - center64.x, c.y - center64.y, c.z - center64.z);
     if (d > maxDist) maxDist = d;
   }
-  const reliefMargin = Math.max(Math.abs(body.dem.maxElevation), Math.abs(body.dem.minElevation)) * 8;
+  const reliefMargin = body.dem
+    ? Math.max(Math.abs(body.dem.maxElevation), Math.abs(body.dem.minElevation)) * 8
+    : 0;
   const boundingRadius = maxDist + reliefMargin;
   const halfAngle = Math.min(Math.PI * 0.5, Math.hypot(lonSpan * cosMid, latSpan) * 0.55);
 
@@ -109,7 +111,7 @@ export function buildTileGeometry(body, bounds, elevations, exaggeration, segmen
   const unitDirs = new Float32Array(mainVertCount * 3);
 
   const isEq = body.projection === 'equirectangular';
-  const skirtDepth = Math.max(bounds.arcLength * 0.045, 2500);
+  const skirtDepth = Math.max(bounds.arcLength * 0.045, Math.min(2500, body.radius * 0.015));
 
   // 1. Compute canonical unit normals and UVs for the main grid
   for (let iy = 0; iy < cols; iy++) {

@@ -1,33 +1,30 @@
-# Solar Atlas — Multi-Planetary 3D Mapping App
+# Solar Atlas — Multi-Planetary 3D Solar System Explorer
 
-A single-binary Go + Three.js (standard JavaScript) web application demonstrating seamless interplanetary flight across a compressed heliocentric solar system with a radiant procedural **Sun**, realistic inclined Keplerian orbital planes, and streaming multi-LOD imagery and 3D terrain elevation across **Earth**, **Moon**, and **Mars**. All frontend code, vendored Three.js modules, and global Moon/Mars DEM assets are compiled directly into one static binary.
+A single-binary Go + Three.js (standard JavaScript) web application featuring seamless interplanetary flight across a compressed heliocentric Solar System of **25 celestial bodies** — the radiant procedural **Sun**, all **8 planets**, **2 dwarf planets** (Ceres, Pluto), **11 prominent moons**, and **3 famous comets** — powered by real NASA/USGS/ESA surface imagery, 3D global elevation models, planetary ring systems, and J2000 Keplerian orbital physics. All frontend code, vendored Three.js modules, 7 global Terrarium DEMs, and 11 global planetary/ring maps are compiled directly into one static binary.
 
 ## Architecture Highlights
 
 1. **Single-Binary Go Server (`cmd/solaratlas/`, `internal/server/`, `web/embed.go`)**
    - Pure-Go (`CGO_ENABLED=0`) HTTP server embedding `web/static/` via `go:embed`, exposing `GET /api/health` with build metadata, security headers, and graceful shutdown.
 
-2. **Heliocentric Float64 Orbits, Axial Rotation & System View (`web/static/src/config/bodies.js`, `web/static/src/math/orbits.js`, `web/static/src/math/float64.js`)**
-   - Planetary and lunar radii are true-to-life (Earth `6,371 km`, Moon `1,737 km`, Mars `3,390 km`), while the Sun (`82,000 km`) and interplanetary orbital corridors are scaled down for snappy flight with reserved non-overlapping room for Mercury, Venus, gas/ice giants, and major moons (see [docs/solar-system.md](docs/solar-system.md)).
-   - Bodies sit on realistic J2000 inclined Keplerian orbital planes (Earth `0.00°`, Moon `5.145°` around Earth, Mars `1.85°`); planets and moons rotate on realistically tilted axes (Earth `23.44°`, Mars `25.19°`, Moon `1.54°` tidally locked to Earth) while the Sun remains rotationally fixed during playback.
-   - **Live Physics Playback:** Play/pause orbital & rotational physics at an accelerated `1×` baseline (**10 s** per Earth rotation, **3600 s** per Earth orbit) with a logarithmic speed control spanning **`0.01×` (100× slower)** to **`100×` (100× faster)**.
-   - **System View:** Dedicated heliocentric overview preset (`System`, to the left of `Sun`) with quick vantage angles (*Oblique Ecliptic*, *Top-Down North*, *Edge-On Planes*, *Inner System*), glowing distant beacons, 60fps clickable body labels, and moving-target flights.
+2. **Full 25-Body Heliocentric Scale & J2000 Orbital Physics (`web/static/src/config/bodies.js`, `web/static/src/math/orbits.js`)**
+   - True-to-life radii in Float64 meters (from `2.1 km` Comet 67P and `11.3 km` Phobos up to `69,911 km` Jupiter) with compressed non-overlapping interplanetary corridors and realistic J2000 inclinations, eccentricities, obliquities, retrograde spins (Venus, Uranus `97.77°`, Pluto), retrograde orbits (Triton `156.89°`, 1P/Halley `162.26°`), ring-plane-aligned moon orbits, and tidal locking.
+   - **Live Physics Playback:** Play/pause orbital & rotational physics at an accelerated `1×` baseline (**10 s** per Earth rotation, **3600 s** per Earth orbit) with a logarithmic speed control spanning **`0.01×` (100× slower)** to **`100×` (100× faster)** (Sun stays rotationally fixed during playback).
+   - **System View:** Dedicated heliocentric overview preset (`System`, to the left of `Sun`) with five quick vantage angles (*Full System*, *Inner Planets*, *Outer Giants*, *Top-Down North*, *Edge-On Planes*), glowing beacons, uncluttered zoom-aware clickable labels, and moving-target Bezier flights.
 
-3. **Radiant Procedural Sun & Two-Pass Pipeline (`web/static/src/engine/SunRenderer.js`, `MultiPlanetEngine.js`, `SpaceScene.js`)**
-   - **Flyable Sun (`SunRenderer.js`):** Animated boiling photosphere powered by a fast texture-backed 3D noise shader (with Photosphere, H-Alpha Chromosphere, and SDO 171 Å EUV views), distance-invariant volumetric coronal streamers, 3D magnetic prominence loops, and starlight halo glare.
-   - **Pass 1 (Space Scene):** Starfield, heliocentric zero-decay `PointLight` at the Sun, parent-anchored 3D Keplerian orbital paths, radiant Sun body, and lightweight distant proxy spheres textured dynamically from the same live root imagery tiles as Pass 2.
-   - **Clear Depth Buffer**
-   - **Pass 2 (Local Body Scene):** High-res quadtree imagery + displaced 3D terrain meshes (or full-detail procedural Sun) for *only* the active body, using tight altitude-adaptive near/far clipping planes and a readiness gate.
+3. **Two-Pass Pipeline, Radiant Sun, 3D Planetary Rings & Dynamic Comets (`web/static/src/engine/`)**
+   - **Flyable Sun (`SunRenderer.js`):** Fast texture-backed 3D noise boiling photosphere (Photosphere, H-Alpha Chromosphere, SDO 171 Å EUV), distance-invariant volumetric corona, 3D magnetic prominence loops, and starlight halo glare.
+   - **3D Planetary Rings (`RingRenderer.js`):** Real Cassini radial-alpha rings for **Saturn** and procedural icy rings for **Uranus** and **Neptune** with analytical planet-on-ring shadow casting in both Pass 1 and Pass 2.
+   - **Dynamic Comets (`CometRenderer.js`):** Sculpted irregular 3D nuclei (**1P/Halley**, bilobed Rosetta **67P/C–G**, rugged **C/1995 O1 Hale–Bopp**) with insolation-scaled glowing comae, strictly anti-sunward cyan ion tails, and orbital-velocity-swept golden dust tails.
+   - **Pass 1 (`SpaceScene`) -> Clear Depth -> Pass 2 (`LocalScene`):** Floating-origin wide-field Solar System (`160M km` far clip) seamlessly transitioning into tight-clipping high-res local globes, rings, or comet nuclei.
 
-4. **Spherical Quadtree Terrain & Open Data (`web/static/src/terrain/`, `web/static/src/math/elevation.js`)**
-   - Supports both **Web Mercator (`EPSG:3857`)** for Earth and **Equirectangular (`EPSG:4326`)** for Moon and Mars.
-   - Relative-To-Center (RTC) tile vertices + downward edge skirts eliminate LOD T-junction cracks and float32 jitter.
-   - **Earth:** ESRI World Imagery / EOX Sentinel-2 + AWS Terrarium RGB DEM elevation tiles.
-   - **Moon:** NASA Moon Trek LRO WAC imagery + NASA PDS LRO LOLA global laser altimetry DEM (`web/static/assets/moon_lola_dem.png`).
-   - **Mars:** NASA Mars Trek Viking Color Mosaic + NASA PDS MGS MOLA global laser altimetry DEM (`web/static/assets/mars_mola_dem.png`).
+4. **Spherical Quadtree Terrain & Real Planetary Data (`web/static/src/terrain/`, `web/static/assets/`)**
+   - Supports live **Web Mercator (`EPSG:3857`)** tiles, live **NASA Solar System Treks Equirectangular (`EPSG:4326`)** WMTS tiles, and embedded 2:1 global maps sliced on demand, with RTC tile meshes and proportional edge skirts.
+   - **3D Terrain DEMs (8 worlds):** Earth (live AWS Terrarium tiles) plus 7 embedded global NASA PDS / USGS Terrarium DEMs: **Mercury** (MESSENGER), **Venus** (Magellan), **Moon** (LRO LOLA), **Mars** (MGS MOLA), **Phobos** (ESA/USGS HRSC), **Ceres** (Dawn HAMO), and **Pluto** (New Horizons).
+   - **True Surface Imagery (21 solid/gaseous worlds):** Live NASA Trek mosaics for Mercury, Venus, Moon, Mars, Phobos, Ceres, Io, Europa, Ganymede, Enceladus, Titan, and Iapetus; ESRI / Sentinel-2 for Earth; embedded NASA/JPL/USGS & Solar System Scope (CC BY 4.0) global maps for Venus clouds, Ceres, Jupiter, Callisto, Saturn + rings, Uranus, Titania, Neptune, Triton, and Pluto.
 
-5. **Decoupled Minimal HUD (`web/static/src/hud/HudController.js`)**
-   - Communicates exclusively through `MultiPlanetEngine`'s public methods and throttled (~10 Hz) telemetry callbacks.
+5. **Decoupled Two-Tier HUD (`web/static/src/hud/HudController.js`)**
+   - Primary bar (`System` | `Sun` | `Mercury`..`Pluto` | `Comets`) plus a contextual sub-bar displaying the active planet's moons or the comets roster, surface landmarks, layer/spectrum switcher, and live telemetry.
 
 ## Quick Start
 
@@ -55,16 +52,22 @@ CLI flags:
 
 ## Controls
 
-- **Left-drag:** Orbit / pan across planetary surface, Sun, or Solar System (in System View)
+- **Left-drag:** Orbit / pan across a body, Sun, or Solar System (in System View)
 - **Right-drag** (or **Shift/Ctrl + Drag**): Tilt toward horizon & rotate heading
-- **Scroll wheel:** Smooth exponential zoom from surface ridges out to solar-system orbital scale
+- **Scroll wheel:** Smooth exponential zoom from surface ridges out to full Solar System scale
 - **Double-click:** Zoom smoothly into a surface spot
-- **Click any body, beacon, or label** (or press `1` Sun, `2` Earth, `3` Moon, `4` Mars): Seamless flight (intercepts moving planets)
+- **Click any body, beacon, or label:** Seamless flight (intercepts moving worlds)
 - **`0` (or `S` / `G`):** Jump to **System** overview
+- **`1`–`9`:** Fly directly to Sun (`1`) and Mercury–Neptune (`2`–`9`); **`C`:** Fly to Comets
 - **`Space`:** Play / Pause orbital & rotational physics
 - **`[` / `]`:** Halve / double simulation speed (`0.01×` – `100×`)
 - **`R`:** Reset view on the active body or System overview
 
+## Data Sources & Attribution
+
+- Imagery & DEMs from **NASA Solar System Treks**, **USGS Astrogeology Science Center**, **NASA PDS / JPL**, **ESA Mars Express & Rosetta**, **ESRI World Imagery**, **EOX Sentinel-2 Cloudless**, and **AWS Terrain Tiles**.
+- Embedded Venus cloud, Saturn, Saturn rings, Uranus, and Neptune maps include textures by **Solar System Scope** licensed under **CC BY 4.0** (https://www.solarsystemscope.com/textures/).
+
 ## Documentation
 
-- [Solar System Scale & Orbital Mechanics](docs/solar-system.md) — Heliocentric J2000 orbital planes, reserved full-system orbital slots, radiant Sun shaders, and live-orbit roadmap.
+- [Solar System Scale, Catalog & Orbital Mechanics](docs/solar-system.md) — Full 25-body scale table, J2000 orbital parameters, rings/comets shaders, and data sources.

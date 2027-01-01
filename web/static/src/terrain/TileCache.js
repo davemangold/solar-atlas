@@ -14,6 +14,8 @@ export class TileCache {
     this.queue = [];
     /** @type {Map<string, Promise<HTMLImageElement>>} */
     this.inflight = new Map();
+    /** @type {Map<string, HTMLImageElement>} */
+    this.globalImages = new Map();
 
     /** @type {Map<string, { width: number, height: number, elevations: Float32Array } | null>} */
     this.demFields = new Map();
@@ -66,6 +68,23 @@ export class TileCache {
 
     this.inflight.set(url, promise);
     return promise;
+  }
+
+  /**
+   * Fetch and permanently cache a local global equirectangular map image
+   * (used by single-map bodies and cloud layers so slicing sub-tiles is instant).
+   *
+   * @param {string} url
+   * @param {string} [bodyId='global']
+   * @returns {Promise<HTMLImageElement>}
+   */
+  fetchGlobalImage(url, bodyId = 'global') {
+    const cached = this.globalImages.get(url);
+    if (cached) return Promise.resolve(cached);
+    return this.fetchImage(url, -1500, bodyId).then((img) => {
+      this.globalImages.set(url, img);
+      return img;
+    });
   }
 
   /**

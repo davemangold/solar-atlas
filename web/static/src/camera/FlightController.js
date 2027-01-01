@@ -215,7 +215,7 @@ export class FlightController {
     if (anchor.id === 'system') {
       return this.hooks.getSystemViewConfig().maxAltitude;
     }
-    return 3_200_000_000;
+    return 18_000_000_000;
   }
 
   _bindEvents() {
@@ -582,7 +582,7 @@ export class FlightController {
         }
       }
 
-      duration = clamp(2.4 + Math.log10(Math.max(1, chord / 12_000_000)) * 1.2, 2.5, 4.8);
+      duration = clamp(2.3 + Math.log10(Math.max(1, chord / 12_000_000)) * 0.95, 2.4, 5.0);
     } else if (isSystemHop) {
       // Smooth spherical swing between System overview vantages
       const startDir = normalize64(startPos64);
@@ -787,7 +787,10 @@ export class FlightController {
       0,
       this.hooks.sampleTerrainElevation(camGeo.latRad, camGeo.lonRad)
     );
-    const minClearance = anchor.type === 'star' ? this._getMinAltitude(anchor) * 0.85 : 1600;
+    const minClearance =
+      anchor.type === 'star'
+        ? this._getMinAltitude(anchor) * 0.85
+        : Math.min(1600, Math.max(180, anchor.radius * 0.14));
     const minRadius = anchor.radius + camGroundElev + minClearance;
     if (camGeo.radius < minRadius) {
       const lifted = scale64(normalize64(pose.localPos), minRadius);

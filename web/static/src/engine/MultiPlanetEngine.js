@@ -8,6 +8,7 @@ import {
 } from '../math/orbits.js';
 import { SpaceScene } from './SpaceScene.js';
 import { SunGlobe } from './SunRenderer.js';
+import { CometGlobe } from './CometRenderer.js';
 import { TileCache } from '../terrain/TileCache.js';
 import { QuadtreeGlobe } from '../terrain/QuadtreeGlobe.js';
 import { FlightController } from '../camera/FlightController.js';
@@ -85,11 +86,13 @@ export class MultiPlanetEngine {
     this._tmpSunDir = new THREE.Vector3(0, 1, 0);
     this._tmpInvQuat = new THREE.Quaternion();
     this.tileCache = new TileCache(20, 260);
-    /** @type {Map<string, QuadtreeGlobe | SunGlobe>} */
+    /** @type {Map<string, QuadtreeGlobe | SunGlobe | CometGlobe>} */
     this.globes = new Map();
     for (const body of BODIES) {
       if (body.type === 'star') {
         this.globes.set(body.id, new SunGlobe(body));
+      } else if (body.type === 'comet') {
+        this.globes.set(body.id, new CometGlobe(body));
       } else {
         const sunDir = this._computeBodySunDir(body);
         this.globes.set(body.id, new QuadtreeGlobe(body, this.tileCache, sunDir));
@@ -292,11 +295,16 @@ export class MultiPlanetEngine {
     }
   }
 
-  /** Adjust night-side ambient fill light identically across Pass 1 and Pass 2. */
+  /** Adjust night-side ambient fill light identically across Pass 1, Pass 2, and rings. */
   setAmbientIntensity(value) {
     const clamped = Math.max(0.04, Math.min(1.0, value));
     this.localAmbient.intensity = clamped;
     this.spaceScene.setAmbientIntensity(clamped);
+    for (const globe of this.globes.values()) {
+      if (typeof globe.setAmbientIntensity === 'function') {
+        globe.setAmbientIntensity(clamped);
+      }
+    }
   }
 
   /** Switch imagery / spectral layer on the active body and keep Pass 1 proxy synced. */
@@ -309,7 +317,7 @@ export class MultiPlanetEngine {
 
     if (body.type === 'star') {
       this.spaceScene.setSunMode(layer.solarMode ?? 0);
-    } else {
+    } else if (body.type !== 'comet') {
       this.spaceScene.refreshProxyTexture(body.id, layer);
     }
   }
@@ -447,13 +455,14 @@ export class MultiPlanetEngine {
     if (!isSystemView) {
       const localCamPos64 = sub64(camWorld64, activeBody.position64);
       const camDist = Math.hypot(localCamPos64.x, localCamPos64.y, localCamPos64.z);
-      const altitude = Math.max(100, camDist - activeBody.radius);
+      const altitude = Math.max(10, camDist - activeBody.radius);
 
-      const near = Math.max(120, Math.min(altitude * 0.08, activeBody.radius * 0.45));
+      const near = Math.max(5, Math.min(altitude * 0.06, activeBody.radius * 0.45));
       const horizonDist = Math.sqrt(
         Math.max(0, camDist * camDist - activeBody.radius * activeBody.radius)
       );
-      const far = Math.max(camDist + activeBody.radius * 3.0, horizonDist * 2.5);
+      const farScale = activeBody.type === 'comet' ? 50.0 : activeBody.rings ? 4.5 : 3.0;
+      const far = Math.max(camDist + activeBody.radius * farScale, horizonDist * 2.5);
 
       this.localCamera.position.set(localCamPos64.x, localCamPos64.y, localCamPos64.z);
       this.localCamera.quaternion.copy(camQuat);
