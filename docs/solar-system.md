@@ -35,7 +35,7 @@ Defined in `SOLAR_SYSTEM_SLOTS` (`web/static/src/config/bodies.js`), leaving non
 ## Keplerian Orbits, Axial Rotation & Accelerated Physics (`web/static/src/math/orbits.js`)
 
 - Each orbiting body stores real J2000 elements (`parentId`, `eccentricity`, `inclinationDeg`, `ascendingNodeDeg`, `argPeriapsisDeg`, `meanAnomalyDeg`, `orbitalPeriodDays`) plus its compressed `semiMajorAxis`, alongside realistic axial obliquity and sidereal rotation periods:
-  - **Sun**: `7.25°` axial tilt, `25.05`-day equatorial sidereal rotation (`250.5 s` at `1×`).
+  - **Sun**: `7.25°` axial tilt; held rotationally static during orbital playback (`rotationPeriodDays: 0`) so only its procedural boiling plasma and coronal streamers animate.
   - **Earth**: `23.439°` axial tilt (creating natural seasons along its orbit), `1.0` Earth rotation baseline (`10.0 s` at `1×`), `365.256`-day orbit (`3600 s` at `1×`).
   - **Moon**: `1.542°` axial tilt, `27.3217`-day orbit (`269.3 s` at `1×`), tidally locked so the lunar Near Side (`lon = 0°`, `+Z`) continuously faces Earth.
   - **Mars**: `25.19°` axial tilt, `1.02876` Earth sidereal days (`10.29 s` at `1×`), `686.98`-day orbit (`6771 s` at `1×`).

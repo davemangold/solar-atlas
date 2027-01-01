@@ -288,6 +288,8 @@ export function updateSystemState(bodies, simOrbitDays = 0, simSpinDays = 0) {
       const sign = rot.retrograde ? -1 : 1;
       const baseRad = (rot.initialSpinDeg || 0) * DEG2RAD;
       spinRad = (baseRad + sign * (simSpinDays / rot.rotationPeriodDays) * twoPi) % twoPi;
+    } else if (rot && rot.initialSpinDeg) {
+      spinRad = rot.initialSpinDeg * DEG2RAD;
     }
 
     body.spinAngleRad = spinRad;

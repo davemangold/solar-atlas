@@ -9,7 +9,7 @@ A single-binary Go + Three.js (standard JavaScript) web application demonstratin
 
 2. **Heliocentric Float64 Orbits, Axial Rotation & System View (`web/static/src/config/bodies.js`, `web/static/src/math/orbits.js`, `web/static/src/math/float64.js`)**
    - Planetary and lunar radii are true-to-life (Earth `6,371 km`, Moon `1,737 km`, Mars `3,390 km`), while the Sun (`82,000 km`) and interplanetary orbital corridors are scaled down for snappy flight with reserved non-overlapping room for Mercury, Venus, gas/ice giants, and major moons (see [docs/solar-system.md](docs/solar-system.md)).
-   - Bodies sit on realistic J2000 inclined Keplerian orbital planes (Earth `0.00°`, Moon `5.145°` around Earth, Mars `1.85°`) and rotate on realistically tilted axes (Earth `23.44°`, Mars `25.19°`, Sun `7.25°`, Moon `1.54°` tidally locked to Earth).
+   - Bodies sit on realistic J2000 inclined Keplerian orbital planes (Earth `0.00°`, Moon `5.145°` around Earth, Mars `1.85°`); planets and moons rotate on realistically tilted axes (Earth `23.44°`, Mars `25.19°`, Moon `1.54°` tidally locked to Earth) while the Sun remains rotationally fixed during playback.
    - **Live Physics Playback:** Play/pause orbital & rotational physics at an accelerated `1×` baseline (**10 s** per Earth rotation, **3600 s** per Earth orbit) with a logarithmic speed control spanning **`0.01×` (100× slower)** to **`100×` (100× faster)**.
    - **System View:** Dedicated heliocentric overview preset (`System`, to the left of `Sun`) with quick vantage angles (*Oblique Ecliptic*, *Top-Down North*, *Edge-On Planes*, *Inner System*), glowing distant beacons, 60fps clickable body labels, and moving-target flights.
 

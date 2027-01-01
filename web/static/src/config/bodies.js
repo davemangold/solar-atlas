@@ -131,11 +131,11 @@ export const BODIES = [
     localPassRadiusFactor: 3.4,
     position64: { x: 0, y: 0, z: 0 },
     orbit: null,
-    // Real 7.25° solar obliquity to the ecliptic; 25.05-day equatorial sidereal rotation
+    // Static orientation during orbital playback (boiling plasma shader handles surface animation)
     rotation: {
       axialTiltDeg: 7.25,
       tiltAzimuthDeg: 15,
-      rotationPeriodDays: 25.05,
+      rotationPeriodDays: 0,
       initialSpinDeg: 0,
     },
     orbitVisual: null,
