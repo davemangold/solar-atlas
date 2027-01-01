@@ -3,7 +3,7 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>Solar Atlas — Multi-Planetary 3D Mapping Prototype</title>
+    <title>Solar Atlas — Multi-Planetary 3D Solar System</title>
     <link rel="stylesheet" href="./styles/main.css" />
     <script type="importmap">
       {
@@ -33,7 +33,7 @@
           Settings
         </button>
         <div id="controls-panel" class="controls-panel">
-          <div class="control-group">
+          <div id="exaggeration-group" class="control-group">
             <div class="control-header">
               <label for="exaggeration-slider">Terrain Relief</label>
               <span id="exaggeration-value" class="mono">3.0×</span>
@@ -43,15 +43,15 @@
 
           <div class="control-group">
             <div class="control-header">
-              <label for="sun-slider">Sun Angle</label>
-              <span id="sun-value" class="mono">-45°</span>
+              <label for="ambient-slider">Night Light</label>
+              <span id="ambient-value" class="mono">44%</span>
             </div>
-            <input id="sun-slider" type="range" min="-180" max="180" step="1" value="-45" />
+            <input id="ambient-slider" type="range" min="0.05" max="0.95" step="0.05" value="0.44" />
           </div>
 
           <div class="control-group">
             <div class="control-header">
-              <label for="layer-select">Surface Layer</label>
+              <label id="layer-label" for="layer-select">Surface Layer</label>
             </div>
             <select id="layer-select"></select>
           </div>
@@ -59,7 +59,7 @@
           <div class="toggle-row">
             <label class="checkbox-label">
               <input id="orbits-toggle" type="checkbox" checked />
-              <span>Guide Arcs</span>
+              <span>Orbital Paths</span>
             </label>
             <label class="checkbox-label">
               <input id="wireframe-toggle" type="checkbox" />
@@ -85,7 +85,7 @@
 
       <div class="hud-bottom-right">
         <div class="hint-pill">
-          Drag: Orbit · Right/Shift+Drag: Tilt · Scroll: Zoom · Click planet in sky to fly
+          Drag: Orbit · Right/Shift+Drag: Tilt · Scroll: Zoom · Click any body in sky · 1–4: Fly
         </div>
       </div>
     </div>

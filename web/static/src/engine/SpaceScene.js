@@ -1,12 +1,17 @@
 import * as THREE from 'three';
-import { BODIES, SPACE_SCALE } from '../config/bodies.js';
+import { BODIES, BODY_MAP, SPACE_SCALE } from '../config/bodies.js';
 import {
   geodeticToUnit,
   latToMercatorY,
   MAX_MERCATOR_LAT_RAD,
+  normalize64,
   sub64,
 } from '../math/float64.js';
+import { computeEccentricAnomaly, sampleOrbitPath64 } from '../math/orbits.js';
 import { createAtmosphereMesh } from './Atmosphere.js';
+import { createSunVisuals } from './SunRenderer.js';
+
+const ORIGIN_64 = { x: 0, y: 0, z: 0 };
 
 /**
  * Build a sphere geometry whose vertex positions and UVs strictly obey our canonical
@@ -67,7 +72,7 @@ function createGeodeticSphereGeometry(radius, lonSegs = 64, latSegs = 40) {
 }
 
 /** Procedural multi-magnitude starfield centered on the camera. */
-function createStarfield(count = 3600, radius = 22000) {
+function createStarfield(count = 4200, radius = 48000) {
   const positions = new Float32Array(count * 3);
   const colors = new Float32Array(count * 3);
 
@@ -122,38 +127,6 @@ function createStarfield(count = 3600, radius = 22000) {
   return points;
 }
 
-/** Soft radial Sun glow sprite rendered far along the Sun direction vector. */
-function createSunSprite() {
-  const size = 256;
-  const canvas = document.createElement('canvas');
-  canvas.width = size;
-  canvas.height = size;
-  const ctx = canvas.getContext('2d');
-  const cx = size / 2;
-  const grad = ctx.createRadialGradient(cx, cx, 0, cx, cx, cx);
-  grad.addColorStop(0.0, 'rgba(255, 254, 245, 1.0)');
-  grad.addColorStop(0.11, 'rgba(255, 244, 210, 0.96)');
-  grad.addColorStop(0.28, 'rgba(255, 206, 130, 0.36)');
-  grad.addColorStop(0.55, 'rgba(255, 165, 90, 0.08)');
-  grad.addColorStop(1.0, 'rgba(255, 140, 60, 0.0)');
-  ctx.fillStyle = grad;
-  ctx.fillRect(0, 0, size, size);
-
-  const tex = new THREE.CanvasTexture(canvas);
-  tex.colorSpace = THREE.SRGBColorSpace;
-  const mat = new THREE.SpriteMaterial({
-    map: tex,
-    blending: THREE.AdditiveBlending,
-    depthWrite: false,
-    transparent: true,
-  });
-  const sprite = new THREE.Sprite(mat);
-  sprite.scale.set(2200, 2200, 1);
-  sprite.frustumCulled = false;
-  sprite.renderOrder = -5;
-  return sprite;
-}
-
 function loadImage(url) {
   return new Promise((resolve, reject) => {
     const img = new Image();
@@ -165,87 +138,146 @@ function loadImage(url) {
 }
 
 /**
- * Pass 1 Scene: Floating-origin Space Scene containing stars, Sun, transfer guide arcs,
- * and lightweight distant proxy spheres for every planet.
+ * Pass 1 Scene: Floating-origin heliocentric Space Scene containing the starfield,
+ * physical Sun light, true 3D Keplerian orbital paths, the radiant Sun body, and
+ * lightweight distant proxy spheres for every planet and moon.
  */
 export class SpaceScene {
-  /**
-   * @param {THREE.Vector3} sunDir
-   */
-  constructor(sunDir) {
+  constructor() {
     this.scene = new THREE.Scene();
-    this.sunDir = sunDir.clone().normalize();
 
-    this.camera = new THREE.PerspectiveCamera(48, 1, 0.02, 50000);
+    // Wide far plane (90,000 units = 90M km) easily encompasses Neptune & future God's-eye view
+    this.camera = new THREE.PerspectiveCamera(48, 1, 0.1, 90000);
     this.camera.position.set(0, 0, 0);
 
-    // Lighting matches Pass 2 identically so proxy <-> local swap has zero brightness seam
+    // Ambient + physical zero-decay PointLight centered at the Sun's live position so every
+    // planet/moon proxy is illuminated from the true Sun direction with exact Pass 2 parity
     this.ambientLight = new THREE.AmbientLight('#92add4', 0.44);
     this.scene.add(this.ambientLight);
 
-    this.sunLight = new THREE.DirectionalLight('#fff8ee', 1.9);
-    this.sunLight.position.copy(this.sunDir).multiplyScalar(1000);
+    this.sunLight = new THREE.PointLight('#fff8ee', 1.9, 0, 0);
     this.scene.add(this.sunLight);
 
-    // Starfield & distant Sun
+    // Starfield centered on floating-origin camera
     this.stars = createStarfield();
     this.scene.add(this.stars);
 
-    this.sunSprite = createSunSprite();
-    this.sunSprite.position.copy(this.sunDir).multiplyScalar(18000);
-    this.scene.add(this.sunSprite);
+    // True 3D Keplerian orbital paths (each anchored to its parent body's position64)
+    this.orbitsGroup = new THREE.Group();
+    this.scene.add(this.orbitsGroup);
+    /** @type {Array<{ body: any, parentId: string, line: THREE.LineLoop, samples: any[], baseColor: THREE.Color }>} */
+    this.orbitEntries = [];
+    this._buildOrbitPaths();
 
-    // Guide arcs group (shifted relative to cameraWorldPos64 every frame)
-    this.guidesGroup = new THREE.Group();
-    this.scene.add(this.guidesGroup);
-    this._buildGuideArcs();
-
-    /** @type {Map<string, { config: any, group: THREE.Group, mesh: THREE.Mesh, atmosphere: THREE.Mesh, material: THREE.MeshLambertMaterial }>} */
+    /** @type {Map<string, any>} */
     this.proxies = new Map();
+    this._sunCamNorm = new THREE.Vector3();
+    this._tmpSunDir = new THREE.Vector3();
     this._buildProxies();
   }
 
-  _buildGuideArcs() {
-    const earth = BODIES.find((b) => b.id === 'earth');
-    if (!earth) return;
+  _sunDirectionForBody(body) {
+    const sunPos = BODY_MAP.sun ? BODY_MAP.sun.position64 : ORIGIN_64;
+    const toSun = normalize64(sub64(sunPos, body.position64));
+    return this._tmpSunDir.set(toSun.x, toSun.y, toSun.z);
+  }
+
+  _buildOrbitPaths() {
+    const segments = 360;
 
     for (const body of BODIES) {
-      if (body.id === 'earth') continue;
-      const p0 = new THREE.Vector3(
-        earth.position64.x * SPACE_SCALE,
-        earth.position64.y * SPACE_SCALE,
-        earth.position64.z * SPACE_SCALE
-      );
-      const p1 = new THREE.Vector3(
-        body.position64.x * SPACE_SCALE,
-        body.position64.y * SPACE_SCALE,
-        body.position64.z * SPACE_SCALE
-      );
+      if (!body.orbit) continue;
 
-      // Gentle elevated bezier transfer arc between Earth and each body
-      const mid = p0.clone().lerp(p1, 0.5);
-      const span = p0.distanceTo(p1);
-      mid.y += span * 0.12;
+      const samples = sampleOrbitPath64(body.orbit, segments);
+      const positions = new Float32Array(segments * 3);
+      const colors = new Float32Array(segments * 3);
 
-      const curve = new THREE.QuadraticBezierCurve3(p0, mid, p1);
-      const pts = curve.getPoints(72);
-      const geom = new THREE.BufferGeometry().setFromPoints(pts);
+      for (let i = 0; i < segments; i++) {
+        positions[i * 3] = samples[i].x * SPACE_SCALE;
+        positions[i * 3 + 1] = samples[i].y * SPACE_SCALE;
+        positions[i * 3 + 2] = samples[i].z * SPACE_SCALE;
+      }
+
+      const geom = new THREE.BufferGeometry();
+      geom.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+      geom.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+
+      const baseColor = new THREE.Color(body.orbitVisual?.color || body.swatch);
       const mat = new THREE.LineBasicMaterial({
-        color: body.swatch,
+        vertexColors: true,
         transparent: true,
-        opacity: 0.22,
+        opacity: body.orbitVisual?.opacity ?? 0.45,
+        blending: THREE.AdditiveBlending,
         depthWrite: false,
       });
-      const line = new THREE.Line(geom, mat);
-      this.guidesGroup.add(line);
+
+      const line = new THREE.LineLoop(geom, mat);
+      line.frustumCulled = false;
+      line.renderOrder = -2;
+      this.orbitsGroup.add(line);
+
+      const entry = {
+        body,
+        parentId: body.orbit.parentId,
+        line,
+        samples,
+        baseColor,
+      };
+      this._shadeOrbitColors(entry, 0);
+      this.orbitEntries.push(entry);
     }
+  }
+
+  /**
+   * Shade closed orbital ring vertices with a subtle luminous prograde trail brightening
+   * behind the body's current orbital anomaly so orbital direction and plane read clearly.
+   */
+  _shadeOrbitColors(entry, simDays) {
+    const currentE = computeEccentricAnomaly(entry.body.orbit, simDays);
+    const colorAttr = entry.line.geometry.getAttribute('color');
+    const arr = colorAttr.array;
+    const { r, g, b } = entry.baseColor;
+    const twoPi = Math.PI * 2;
+
+    for (let i = 0; i < entry.samples.length; i++) {
+      const e = entry.samples[i].eccentricAnomaly;
+      // Positive angular lag behind the body along its prograde orbital motion
+      const lag = ((currentE - e) % twoPi + twoPi) % twoPi;
+      const trail = Math.exp(-lag * 1.45);
+      const lead = Math.exp(-(twoPi - lag) * 7.5);
+      const intensity = Math.min(1.0, 0.34 + 0.66 * Math.max(trail, lead * 0.72));
+
+      arr[i * 3] = r * intensity;
+      arr[i * 3 + 1] = g * intensity;
+      arr[i * 3 + 2] = b * intensity;
+    }
+    colorAttr.needsUpdate = true;
   }
 
   _buildProxies() {
     for (const body of BODIES) {
-      const group = new THREE.Group();
       const scaledRadius = body.radius * SPACE_SCALE;
 
+      if (body.type === 'star') {
+        const sunVisuals = createSunVisuals(scaledRadius, {
+          detail: 'proxy',
+          includeHalo: true,
+        });
+        sunVisuals.photosphere.userData.bodyId = body.id;
+        this.scene.add(sunVisuals.group);
+        this.proxies.set(body.id, {
+          config: body,
+          isStar: true,
+          group: sunVisuals.group,
+          mesh: sunVisuals.photosphere,
+          sunVisuals,
+          atmosphere: null,
+          material: null,
+        });
+        continue;
+      }
+
+      const group = new THREE.Group();
       const geom = createGeodeticSphereGeometry(scaledRadius, 64, 40);
       const mat = new THREE.MeshLambertMaterial({
         color: new THREE.Color(body.fallbackColor),
@@ -254,14 +286,28 @@ export class SpaceScene {
       mesh.userData.bodyId = body.id;
       group.add(mesh);
 
-      const atmosphere = createAtmosphereMesh(scaledRadius, body.atmosphere, this.sunDir);
-      group.add(atmosphere);
+      let atmosphere = null;
+      if (body.atmosphere) {
+        const sunDir = this._sunDirectionForBody(body);
+        atmosphere = createAtmosphereMesh(scaledRadius, body.atmosphere, sunDir);
+        group.add(atmosphere);
+      }
 
       this.scene.add(group);
-      this.proxies.set(body.id, { config: body, group, mesh, atmosphere, material: mat });
+      this.proxies.set(body.id, {
+        config: body,
+        isStar: false,
+        group,
+        mesh,
+        sunVisuals: null,
+        atmosphere,
+        material: mat,
+      });
 
       // Stitch proxy texture asynchronously from the exact same root tiles used in Pass 2
-      this.refreshProxyTexture(body.id, body.imageryLayers[0]);
+      if (body.imageryLayers && body.imageryLayers[0]?.url) {
+        this.refreshProxyTexture(body.id, body.imageryLayers[0]);
+      }
     }
   }
 
@@ -270,11 +316,11 @@ export class SpaceScene {
    * so Pass 1 and Pass 2 match seamlessly in color, contrast, and geographic alignment.
    *
    * @param {string} bodyId
-   * @param {{ url: (z: number, x: number, y: number) => string }} layer
+   * @param {{ url?: (z: number, x: number, y: number) => string }} layer
    */
   async refreshProxyTexture(bodyId, layer) {
     const entry = this.proxies.get(bodyId);
-    if (!entry) return;
+    if (!entry || entry.isStar || !layer?.url) return;
     const body = entry.config;
 
     try {
@@ -286,7 +332,6 @@ export class SpaceScene {
       const ctx = canvas.getContext('2d');
 
       if (body.projection === 'equirectangular') {
-        // NASA Trek z=1 has 4 columns x 2 rows = 1024x512 native!
         const z = body.proxyZoom;
         const cols = 1 << (z + 1);
         const rows = 1 << z;
@@ -304,7 +349,6 @@ export class SpaceScene {
         }
         await Promise.all(tasks);
       } else {
-        // Web Mercator z=1 has 2x2 tiles -> stitch to 512x512 then reproject rows to Equirectangular
         const z = body.proxyZoom;
         const n = 1 << z;
         const mercCanvas = document.createElement('canvas');
@@ -359,19 +403,34 @@ export class SpaceScene {
     }
   }
 
-  /** @param {THREE.Vector3} dir */
-  setSunDirection(dir) {
-    this.sunDir.copy(dir).normalize();
-    this.sunLight.position.copy(this.sunDir).multiplyScalar(1000);
-    this.sunSprite.position.copy(this.sunDir).multiplyScalar(18000);
-    for (const entry of this.proxies.values()) {
-      entry.atmosphere.material.uniforms.uSunDir.value.copy(this.sunDir);
+  /** Switch procedural spectral mode on the Pass 1 Sun proxy. */
+  setSunMode(modeIndex) {
+    const sunEntry = this.proxies.get('sun');
+    if (sunEntry?.sunVisuals) {
+      sunEntry.sunVisuals.setMode(modeIndex);
     }
+  }
+
+  /** Sync Pass 1 ambient fill intensity with Pass 2. */
+  setAmbientIntensity(intensity) {
+    this.ambientLight.intensity = intensity;
+  }
+
+  /** Toggle 3D Keplerian orbital paths. */
+  setOrbitsVisible(visible) {
+    this.orbitsGroup.visible = visible;
   }
 
   /** @param {boolean} visible */
   setGuidesVisible(visible) {
-    this.guidesGroup.visible = visible;
+    this.setOrbitsVisible(visible);
+  }
+
+  /** Refresh orbital trail vertex shading when simulation epoch changes. */
+  refreshOrbitTrails(simDays) {
+    for (const entry of this.orbitEntries) {
+      this._shadeOrbitColors(entry, simDays);
+    }
   }
 
   /**
@@ -381,9 +440,10 @@ export class SpaceScene {
    * @param {THREE.Quaternion} cameraQuat
    * @param {number} aspect
    * @param {string} activeBodyId
-   * @param {boolean} hideActiveProxy  // true once active planet's Pass 2 root tiles are ready
+   * @param {boolean} hideActiveProxy  // true once active body's Pass 2 is ready
+   * @param {number} [elapsedSec=0]
    */
-  update(cameraWorldPos64, cameraQuat, aspect, activeBodyId, hideActiveProxy) {
+  update(cameraWorldPos64, cameraQuat, aspect, activeBodyId, hideActiveProxy, elapsedSec = 0) {
     if (this.camera.aspect !== aspect) {
       this.camera.aspect = aspect;
       this.camera.updateProjectionMatrix();
@@ -391,12 +451,25 @@ export class SpaceScene {
     this.camera.position.set(0, 0, 0);
     this.camera.quaternion.copy(cameraQuat);
 
-    // Shift guide arcs into floating-origin frame
-    this.guidesGroup.position.set(
-      -cameraWorldPos64.x * SPACE_SCALE,
-      -cameraWorldPos64.y * SPACE_SCALE,
-      -cameraWorldPos64.z * SPACE_SCALE
+    // Keep physical PointLight locked to the Sun's floating-origin coordinates
+    const sunPos64 = BODY_MAP.sun ? BODY_MAP.sun.position64 : ORIGIN_64;
+    const sunRel = sub64(sunPos64, cameraWorldPos64);
+    this.sunLight.position.set(
+      sunRel.x * SPACE_SCALE,
+      sunRel.y * SPACE_SCALE,
+      sunRel.z * SPACE_SCALE
     );
+
+    // Position each closed orbital ring relative to its parent body (Sun for planets, Earth for Moon)
+    for (const orbitEntry of this.orbitEntries) {
+      const parentPos64 = BODY_MAP[orbitEntry.parentId]?.position64 || ORIGIN_64;
+      const rel = sub64(parentPos64, cameraWorldPos64);
+      orbitEntry.line.position.set(
+        rel.x * SPACE_SCALE,
+        rel.y * SPACE_SCALE,
+        rel.z * SPACE_SCALE
+      );
+    }
 
     for (const [id, entry] of this.proxies) {
       const rel = sub64(entry.config.position64, cameraWorldPos64);
@@ -406,9 +479,22 @@ export class SpaceScene {
         rel.z * SPACE_SCALE
       );
 
-      const distMeters = Math.hypot(rel.x, rel.y, rel.z);
-      const altRatio = (distMeters - entry.config.radius) / entry.config.radius;
-      entry.atmosphere.material.uniforms.uAltRatio.value = Math.max(0.06, altRatio);
+      if (entry.isStar && entry.sunVisuals) {
+        // Camera offset from Sun center normalized in Sun radii
+        this._sunCamNorm.set(
+          -rel.x / entry.config.radius,
+          -rel.y / entry.config.radius,
+          -rel.z / entry.config.radius
+        );
+        entry.sunVisuals.update(elapsedSec, this._sunCamNorm);
+      } else if (entry.atmosphere) {
+        const distMeters = Math.hypot(rel.x, rel.y, rel.z);
+        const altRatio = (distMeters - entry.config.radius) / entry.config.radius;
+        entry.atmosphere.material.uniforms.uAltRatio.value = Math.max(0.06, altRatio);
+        entry.atmosphere.material.uniforms.uSunDir.value.copy(
+          this._sunDirectionForBody(entry.config)
+        );
+      }
 
       const isActive = id === activeBodyId;
       entry.group.visible = !(isActive && hideActiveProxy);
@@ -416,7 +502,7 @@ export class SpaceScene {
   }
 
   /**
-   * Raycast against distant (visible) planet proxy spheres for click-to-fly.
+   * Raycast against distant (visible) body spheres (Sun, planets, moons) for click-to-fly.
    * @param {THREE.Vector2} ndc
    * @param {string} activeBodyId
    * @returns {string | null}

@@ -16,12 +16,16 @@ export class HudController {
 
     this.controlsToggle = document.getElementById('controls-toggle');
     this.controlsPanel = document.getElementById('controls-panel');
+    this.exaggerationGroup = document.getElementById('exaggeration-group');
     this.exaggerationSlider = /** @type {HTMLInputElement} */ (
       document.getElementById('exaggeration-slider')
     );
     this.exaggerationValue = document.getElementById('exaggeration-value');
-    this.sunSlider = /** @type {HTMLInputElement} */ (document.getElementById('sun-slider'));
-    this.sunValue = document.getElementById('sun-value');
+    this.ambientSlider = /** @type {HTMLInputElement} */ (
+      document.getElementById('ambient-slider')
+    );
+    this.ambientValue = document.getElementById('ambient-value');
+    this.layerLabel = document.getElementById('layer-label');
     this.layerSelect = /** @type {HTMLSelectElement} */ (document.getElementById('layer-select'));
     this.orbitsToggle = /** @type {HTMLInputElement} */ (document.getElementById('orbits-toggle'));
     this.wireframeToggle = /** @type {HTMLInputElement} */ (
@@ -52,6 +56,7 @@ export class HudController {
       btn.type = 'button';
       btn.className = 'pill-btn';
       btn.dataset.bodyId = body.id;
+      btn.dataset.bodyType = body.type;
 
       const swatch = document.createElement('span');
       swatch.className = 'pill-swatch';
@@ -78,6 +83,17 @@ export class HudController {
 
     const body = this.engine.getActiveBody();
     const globe = this.engine.getActiveGlobe();
+    const isStar = body.type === 'star';
+
+    // Terrain elevation exaggeration only applies to solid planetary/lunar bodies
+    if (this.exaggerationGroup) {
+      this.exaggerationGroup.classList.toggle('disabled', isStar);
+    }
+    this.exaggerationSlider.disabled = isStar;
+
+    if (this.layerLabel) {
+      this.layerLabel.textContent = isStar ? 'Solar Spectrum' : 'Surface Layer';
+    }
 
     // Update quick-jump landmarks for the active body
     this.landmarkBar.innerHTML = '';
@@ -92,7 +108,7 @@ export class HudController {
       this.landmarkBar.appendChild(btn);
     }
 
-    // Populate surface imagery layer dropdown
+    // Populate surface imagery / spectral layer dropdown
     this.layerSelect.innerHTML = '';
     body.imageryLayers.forEach((layer, idx) => {
       const opt = document.createElement('option');
@@ -114,10 +130,10 @@ export class HudController {
       this.engine.setTerrainExaggeration(val);
     });
 
-    this.sunSlider.addEventListener('input', () => {
-      const deg = parseFloat(this.sunSlider.value);
-      this.sunValue.textContent = `${deg}°`;
-      this.engine.setSunLongitude(deg);
+    this.ambientSlider.addEventListener('input', () => {
+      const val = parseFloat(this.ambientSlider.value);
+      this.ambientValue.textContent = `${Math.round(val * 100)}%`;
+      this.engine.setAmbientIntensity(val);
     });
 
     this.layerSelect.addEventListener('change', () => {
@@ -128,20 +144,21 @@ export class HudController {
     });
 
     this.orbitsToggle.addEventListener('change', () => {
-      this.engine.setGuidesVisible(this.orbitsToggle.checked);
+      this.engine.setOrbitsVisible(this.orbitsToggle.checked);
     });
 
     this.wireframeToggle.addEventListener('change', () => {
       this.engine.setWireframe(this.wireframeToggle.checked);
     });
 
-    // Keyboard shortcuts: 1 = Earth, 2 = Moon, 3 = Mars, R = reset active planet orbit
+    // Dynamic keyboard shortcuts matching body catalog order: 1 = Sun, 2 = Earth, 3 = Moon, 4 = Mars, R = reset
     window.addEventListener('keydown', (e) => {
       if (e.target instanceof HTMLInputElement || e.target instanceof HTMLSelectElement) return;
-      if (e.key === '1') this.engine.flyToBody('earth');
-      else if (e.key === '2') this.engine.flyToBody('moon');
-      else if (e.key === '3') this.engine.flyToBody('mars');
-      else if (e.key === 'r' || e.key === 'R') {
+      const bodies = this.engine.getBodies();
+      const idx = parseInt(e.key, 10) - 1;
+      if (!Number.isNaN(idx) && idx >= 0 && idx < bodies.length) {
+        this.engine.flyToBody(bodies[idx].id);
+      } else if (e.key === 'r' || e.key === 'R') {
         this.engine.flyToBody(this.engine.getActiveBody().id);
       }
     });
@@ -154,7 +171,9 @@ export class HudController {
     const lonHem = tel.lonDeg >= 0 ? 'E' : 'W';
     this.telCoords.textContent = `${Math.abs(tel.latDeg).toFixed(2)}°${latHem}, ${Math.abs(tel.lonDeg).toFixed(2)}°${lonHem}`;
 
-    if (tel.altitudeMeters >= 100_000) {
+    if (tel.altitudeMeters >= 1_000_000_000) {
+      this.telAlt.textContent = `ALT ${(tel.altitudeMeters / 1_000_000_000).toFixed(2)}M km`;
+    } else if (tel.altitudeMeters >= 100_000) {
       this.telAlt.textContent = `ALT ${Math.round(tel.altitudeMeters / 1000).toLocaleString()} km`;
     } else if (tel.altitudeMeters >= 10_000) {
       this.telAlt.textContent = `ALT ${(tel.altitudeMeters / 1000).toFixed(1)} km`;
@@ -162,8 +181,12 @@ export class HudController {
       this.telAlt.textContent = `ALT ${Math.round(tel.altitudeMeters).toLocaleString()} m`;
     }
 
-    this.telTiles.textContent =
-      tel.visibleTiles > 0 ? `TILES ${tel.visibleTiles} (z${tel.maxZoom})` : 'SPACE PROXY';
+    if (tel.bodyType === 'star') {
+      this.telTiles.textContent = tel.localReady ? 'SOLAR PLASMA' : 'SOLAR PROXY';
+    } else {
+      this.telTiles.textContent =
+        tel.visibleTiles > 0 ? `TILES ${tel.visibleTiles} (z${tel.maxZoom})` : 'SPACE PROXY';
+    }
     this.telFps.textContent = `${tel.fps} FPS`;
 
     this.flightBadge.classList.toggle('hidden', !tel.isFlying);

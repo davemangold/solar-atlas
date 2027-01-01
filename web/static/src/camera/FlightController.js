@@ -274,8 +274,8 @@ export class FlightController {
         }
         const body = this.hooks.getActiveBody();
         const zoomFactor = Math.exp(clamp(e.deltaY, -240, 240) * 0.00135);
-        const minRange = Math.max(2200, body.radius * 0.0005);
-        const maxRange = 175_000_000; // Wide enough to view the entire compressed solar system
+        const minRange = this._getMinAltitude(body);
+        const maxRange = 3_200_000_000; // Wide enough to view full inner system orbital planes
         this.desiredRange = clamp(this.desiredRange * zoomFactor, minRange, maxRange);
       },
       { passive: false }
@@ -291,7 +291,8 @@ export class FlightController {
       const surface = this.hooks.pickLocalSurface(ndc);
       if (surface) {
         const body = this.hooks.getActiveBody();
-        const nextRange = Math.max(body.radius * 0.004, this.range * 0.38);
+        const minAlt = this._getMinAltitude(body);
+        const nextRange = Math.max(minAlt, body.radius * 0.004, this.range * 0.38);
         this.flyToSurface(body.id, {
           lat: surface.latRad * RAD2DEG,
           lon: surface.lonRad * RAD2DEG,
@@ -311,6 +312,10 @@ export class FlightController {
     );
   }
 
+  _getMinAltitude(body) {
+    return body.minAltitude ?? Math.max(2200, body.radius * 0.0005);
+  }
+
   /**
    * Smoothly release an interrupted flight into local orbit mode anchored to the current view.
    */
@@ -321,7 +326,7 @@ export class FlightController {
 
     this.latRad = clamp(geo.latRad, -86 * DEG2RAD, 86 * DEG2RAD);
     this.lonRad = geo.lonRad;
-    this.range = Math.max(4000, geo.radius - body.radius);
+    this.range = Math.max(this._getMinAltitude(body), geo.radius - body.radius);
     this.tiltRad = 12 * DEG2RAD;
     this.headingRad = 0;
 
@@ -395,24 +400,42 @@ export class FlightController {
       const endOutward = normalize64(sub64(endPos64, destBody.position64));
 
       // Lift cleanly out of departure gravity well and swing gracefully into arrival orbit
-      const pullOut = Math.max(startBody.radius * 2.4, chord * 0.22);
-      const pullIn = Math.max(destBody.radius * 2.6, chord * 0.24);
+      const pullOut = Math.max(startBody.radius * 2.2, chord * 0.22);
+      const pullIn = Math.max(destBody.radius * 2.4, chord * 0.24);
 
-      // Add a gentle cross-track arc so the destination planet sweeps cinematically into view
+      // Gentle cross-track + slight above-ecliptic arc so orbital paths sweep cinematically below
       const chordDir = normalize64(sub64(endPos64, startPos64));
       const sideLift = normalize64(cross64(chordDir, { x: 0, y: 1, z: 0 }));
+      const eclipticLift = { x: 0, y: chord * 0.045, z: 0 };
 
       p1 = add64(
-        add64(startPos64, scale64(startOutward, pullOut)),
-        scale64(sideLift, chord * 0.08)
+        add64(add64(startPos64, scale64(startOutward, pullOut)), scale64(sideLift, chord * 0.08)),
+        eclipticLift
       );
       p2 = add64(
-        add64(endPos64, scale64(endOutward, pullIn)),
-        scale64(sideLift, chord * 0.06)
+        add64(add64(endPos64, scale64(endOutward, pullIn)), scale64(sideLift, chord * 0.06)),
+        eclipticLift
       );
 
-      // Smoothly scaled duration: ~3.2s Earth<->Moon, ~4.2s Earth<->Mars
-      duration = clamp(2.6 + chord / 55_000_000, 2.8, 4.6);
+      // Ensure non-solar interplanetary routes curve safely around the Sun
+      const sunBody = this.hooks.getBodyById('sun');
+      if (sunBody && startBody.id !== 'sun' && destBody.id !== 'sun') {
+        const midPt = cubicBezier64(startPos64, p1, p2, endPos64, 0.5);
+        const sunClearance = sunBody.radius * 2.35;
+        const midDist = dist64(midPt, sunBody.position64);
+        if (midDist < sunClearance) {
+          const pushDir =
+            midDist > 1
+              ? normalize64(sub64(midPt, sunBody.position64))
+              : { x: 0, y: 1, z: 0 };
+          const boost = scale64(pushDir, (sunClearance - midDist) * 1.45);
+          p1 = add64(p1, boost);
+          p2 = add64(p2, boost);
+        }
+      }
+
+      // Smoothly scaled duration: ~3.1s Earth<->Moon, ~4.4s Earth<->Mars, ~4.6s Earth<->Sun
+      duration = clamp(2.4 + Math.log10(Math.max(1, chord / 12_000_000)) * 1.25, 2.7, 5.0);
     } else {
       // Same-planet hop: lift radially along the great-circle midpoint so we never clip the sphere
       const localStart = sub64(startPos64, destBody.position64);
@@ -563,13 +586,14 @@ export class FlightController {
       targetElev
     );
 
-    // Terrain collision floor so pitched low-altitude cameras never clip inside ridges
+    // Surface / corona collision floor so cameras never clip inside terrain or photosphere
     const camGeo = cartesianToGeodetic(pose.localPos);
     const camGroundElev = Math.max(
       0,
       this.hooks.sampleTerrainElevation(camGeo.latRad, camGeo.lonRad)
     );
-    const minRadius = body.radius + camGroundElev + 1600;
+    const minClearance = body.type === 'star' ? this._getMinAltitude(body) * 0.85 : 1600;
+    const minRadius = body.radius + camGroundElev + minClearance;
     if (camGeo.radius < minRadius) {
       const lifted = scale64(normalize64(pose.localPos), minRadius);
       pose.worldPos64 = add64(body.position64, lifted);

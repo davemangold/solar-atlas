@@ -1,20 +1,26 @@
 import * as THREE from 'three';
 import { BODIES, BODY_MAP } from '../config/bodies.js';
-import { DEG2RAD, geodeticToUnit, sub64 } from '../math/float64.js';
+import { normalize64, sub64 } from '../math/float64.js';
 import { SpaceScene } from './SpaceScene.js';
+import { SunGlobe } from './SunRenderer.js';
 import { TileCache } from '../terrain/TileCache.js';
 import { QuadtreeGlobe } from '../terrain/QuadtreeGlobe.js';
 import { FlightController } from '../camera/FlightController.js';
 
+const ORIGIN_64 = { x: 0, y: 0, z: 0 };
+
 /**
- * Decoupled Multi-Planetary 3D Mapping Engine.
+ * Decoupled Multi-Planetary 3D Solar System Engine.
  *
  * Architecture:
- *  - Canonical coordinates stored in JS Float64 meters (compressed orbital spacing, true radii)
- *  - Pass 1 (SpaceScene): floating-origin starfield, Sun, guide arcs, and lightweight planet proxies
+ *  - Heliocentric Float64 coordinates derived from real J2000 Keplerian orbital elements
+ *    with compressed interplanetary semi-major axes and true planetary/lunar radii
+ *  - Pass 1 (SpaceScene): floating-origin starfield, radiant Sun, true 3D orbital paths,
+ *    heliocentric PointLight, and lightweight distant planet/moon proxies
  *  - Clear depth buffer
- *  - Pass 2 (LocalScene): high-res quadtree imagery + 3D terrain for ONLY the active body centered at (0,0,0)
- *  - Zero-pop-in readiness gate: active planet's Pass 1 proxy stays visible until Pass 2 root tiles finish loading
+ *  - Pass 2 (LocalScene): high-res quadtree terrain (planets/moons) or full-detail procedural
+ *    photosphere + volumetric corona + prominences (Sun) centered at (0,0,0)
+ *  - Zero-pop-in readiness gate: active body's Pass 1 proxy stays visible until Pass 2 is ready
  */
 export class MultiPlanetEngine {
   /**
@@ -23,16 +29,12 @@ export class MultiPlanetEngine {
   constructor(container) {
     this.container = container;
     this.frameCount = 0;
+    this.elapsedSec = 0;
     this.running = false;
     this._lastTime = 0;
     this._fpsAccum = 0;
     this._fpsFrames = 0;
     this.fps = 60;
-
-    // Initial solar direction (lon = -45°, lat = +20°) so Earth, Moon, and Mars landmarks have dramatic oblique light
-    this.sunLonDeg = -45;
-    this.sunLatDeg = 20;
-    this.sunDir = this._computeSunVector(this.sunLonDeg, this.sunLatDeg);
 
     // WebGLRenderer configured for explicit two-pass depth-cleared rendering
     this.renderer = new THREE.WebGLRenderer({
@@ -40,37 +42,45 @@ export class MultiPlanetEngine {
       powerPreference: 'high-performance',
     });
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
-    this.renderer.setSize(container.clientWidth || window.innerWidth, container.clientHeight || window.innerHeight);
+    this.renderer.setSize(
+      container.clientWidth || window.innerWidth,
+      container.clientHeight || window.innerHeight
+    );
     this.renderer.autoClear = false;
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.06;
+    this.renderer.toneMappingExposure = 1.04;
     container.appendChild(this.renderer.domElement);
 
-    // Pass 1: Floating-origin Space Scene (stars + Sun + distant proxy planets)
-    this.spaceScene = new SpaceScene(this.sunDir);
+    // Pass 1: Floating-origin heliocentric Space Scene
+    this.spaceScene = new SpaceScene();
 
-    // Pass 2: Local Planet Scene (active body centered at origin)
+    // Pass 2: Local Body Scene (active body centered at origin)
     this.localScene = new THREE.Scene();
     this.localCamera = new THREE.PerspectiveCamera(48, 1, 1000, 1e9);
 
-    // Lighting matches SpaceScene so proxy <-> tiled swap has zero brightness shift
+    // Lighting matches SpaceScene so proxy <-> local swap has zero brightness shift
     this.localAmbient = new THREE.AmbientLight('#92add4', 0.44);
     this.localScene.add(this.localAmbient);
 
     this.localSun = new THREE.DirectionalLight('#fff8ee', 1.9);
-    this.localSun.position.copy(this.sunDir).multiplyScalar(1e8);
     this.localScene.add(this.localSun);
 
-    // Shared tile fetch queue + per-body QuadtreeGlobe instances
+    // Shared tile fetch queue + per-body renderer instances (SunGlobe for stars, QuadtreeGlobe for worlds)
+    this._tmpSunDir = new THREE.Vector3(0, 1, 0);
     this.tileCache = new TileCache(20, 260);
-    /** @type {Map<string, QuadtreeGlobe>} */
+    /** @type {Map<string, QuadtreeGlobe | SunGlobe>} */
     this.globes = new Map();
     for (const body of BODIES) {
-      this.globes.set(body.id, new QuadtreeGlobe(body, this.tileCache, this.sunDir));
+      if (body.type === 'star') {
+        this.globes.set(body.id, new SunGlobe(body));
+      } else {
+        const sunDir = this._computeBodySunDir(body);
+        this.globes.set(body.id, new QuadtreeGlobe(body, this.tileCache, sunDir));
+      }
     }
 
-    // Activate Earth initially and attach to Pass 2
+    // Activate Earth initially (with Sun, Earth, Moon, Mars in catalog order)
     this.activeBodyId = 'earth';
     this._attachActiveGlobe('earth');
 
@@ -98,9 +108,27 @@ export class MultiPlanetEngine {
     this.resize();
   }
 
-  _computeSunVector(lonDeg, latDeg) {
-    const u = geodeticToUnit(latDeg * DEG2RAD, lonDeg * DEG2RAD);
-    return new THREE.Vector3(u.x, u.y, u.z).normalize();
+  /**
+   * Compute physical unit vector from `body` toward the Sun at (0, 0, 0).
+   * @param {import('../config/bodies.js').BodyConfig} body
+   */
+  _computeBodySunDir(body, out = new THREE.Vector3()) {
+    if (body.type === 'star') {
+      return out.set(0, 1, 0);
+    }
+    const sunPos = BODY_MAP.sun ? BODY_MAP.sun.position64 : ORIGIN_64;
+    const u = normalize64(sub64(sunPos, body.position64));
+    return out.set(u.x, u.y, u.z);
+  }
+
+  _syncLocalLighting(body) {
+    if (body.type === 'star') return;
+    const sunDir = this._computeBodySunDir(body, this._tmpSunDir);
+    this.localSun.position.copy(sunDir).multiplyScalar(1e8);
+    const globe = this.globes.get(body.id);
+    if (globe) {
+      globe.setSunDirection(sunDir);
+    }
   }
 
   getBodies() {
@@ -140,58 +168,65 @@ export class MultiPlanetEngine {
       this.localScene.remove(prevGlobe.group);
     }
     this.activeBodyId = bodyId;
+    const nextBody = BODY_MAP[bodyId];
     const nextGlobe = this.globes.get(bodyId);
-    if (nextGlobe) {
+    if (nextGlobe && nextBody) {
       this.localScene.add(nextGlobe.group);
+      this._syncLocalLighting(nextBody);
       nextGlobe.prewarmRoots();
     }
   }
 
-  /** Fly seamlessly to a planet's default orbital view. */
+  /** Fly seamlessly to any body's default orbital view (Sun, Earth, Moon, Mars). */
   flyToBody(bodyId) {
     this.flightController.flyToBody(bodyId);
   }
 
-  /** Fly seamlessly to a specific landmark on any planet. */
+  /** Fly seamlessly to a specific landmark on any body. */
   flyToLandmark(bodyId, landmark) {
     this.flightController.flyToSurface(bodyId, landmark);
   }
 
-  /** Adjust terrain elevation relief exaggeration across all bodies live. */
+  /** Adjust terrain elevation relief exaggeration across all planetary bodies live. */
   setTerrainExaggeration(value) {
     for (const globe of this.globes.values()) {
       globe.setExaggeration(value);
     }
   }
 
-  /** Rotate solar illumination longitude across both Pass 1 and Pass 2 simultaneously. */
-  setSunLongitude(lonDeg) {
-    this.sunLonDeg = lonDeg;
-    this.sunDir = this._computeSunVector(this.sunLonDeg, this.sunLatDeg);
-    this.spaceScene.setSunDirection(this.sunDir);
-    this.localSun.position.copy(this.sunDir).multiplyScalar(1e8);
-    for (const globe of this.globes.values()) {
-      globe.setSunDirection(this.sunDir);
-    }
+  /** Adjust night-side ambient fill light identically across Pass 1 and Pass 2. */
+  setAmbientIntensity(value) {
+    const clamped = Math.max(0.04, Math.min(1.0, value));
+    this.localAmbient.intensity = clamped;
+    this.spaceScene.setAmbientIntensity(clamped);
   }
 
-  /** Switch imagery layer on the active planet (also updates its Pass 1 proxy for seamless matching). */
+  /** Switch imagery / spectral layer on the active body and keep Pass 1 proxy synced. */
   setActiveImageryLayer(layerIndex) {
     const globe = this.getActiveGlobe();
     const body = this.getActiveBody();
     globe.setImageryLayer(layerIndex);
     const layer = body.imageryLayers[layerIndex];
-    if (layer) {
+    if (!layer) return;
+
+    if (body.type === 'star') {
+      this.spaceScene.setSunMode(layer.solarMode ?? 0);
+    } else {
       this.spaceScene.refreshProxyTexture(body.id, layer);
     }
   }
 
-  /** Toggle Pass 1 interplanetary guide arcs. */
-  setGuidesVisible(visible) {
-    this.spaceScene.setGuidesVisible(visible);
+  /** Toggle 3D Keplerian orbital paths in Pass 1. */
+  setOrbitsVisible(visible) {
+    this.spaceScene.setOrbitsVisible(visible);
   }
 
-  /** Toggle terrain mesh wireframe overlay (great for visualizing quadtree LOD patches). */
+  /** Backwards-compatible alias for toggling orbital paths. */
+  setGuidesVisible(visible) {
+    this.setOrbitsVisible(visible);
+  }
+
+  /** Toggle surface mesh wireframe overlay. */
   setWireframe(enabled) {
     for (const globe of this.globes.values()) {
       globe.setWireframe(enabled);
@@ -204,13 +239,13 @@ export class MultiPlanetEngine {
     return () => this._telemetryListeners.delete(callback);
   }
 
-  /** Subscribe to active planetary body changes (e.g. mid-flight origin swap). */
+  /** Subscribe to active body changes (e.g. mid-flight origin swap). */
   onBodyChange(callback) {
     this._bodyChangeListeners.add(callback);
     return () => this._bodyChangeListeners.delete(callback);
   }
 
-  /** Analytical ray-sphere hit on the active planet for double-click zoom. */
+  /** Analytical ray-sphere hit on the active body for double-click zoom. */
   _pickLocalSphere(ndc) {
     const raycaster = new THREE.Raycaster();
     raycaster.setFromCamera(ndc, this.localCamera);
@@ -251,6 +286,7 @@ export class MultiPlanetEngine {
     const dt = (now - this._lastTime) / 1000;
     this._lastTime = now;
     this.frameCount++;
+    this.elapsedSec += Math.min(dt, 0.12);
 
     // Smooth FPS counter
     this._fpsAccum += dt;
@@ -261,7 +297,7 @@ export class MultiPlanetEngine {
       this._fpsFrames = 0;
     }
 
-    // 1. Advance camera & flight controller (may synchronously trigger atomic origin swap!)
+    // 1. Advance camera & flight controller (may synchronously trigger atomic origin swap)
     this.flightController.update(dt);
 
     const activeBody = this.getActiveBody();
@@ -269,14 +305,16 @@ export class MultiPlanetEngine {
     const camWorld64 = this.flightController.cameraWorldPos64;
     const camQuat = this.flightController.cameraQuat;
 
-    // 2. Sync Pass 2 local camera in active-planet-local coordinates with tight dynamic clip planes
+    // 2. Sync Pass 2 local camera in active-body-local coordinates with tight dynamic clip planes
     const localCamPos64 = sub64(camWorld64, activeBody.position64);
     const camDist = Math.hypot(localCamPos64.x, localCamPos64.y, localCamPos64.z);
     const altitude = Math.max(100, camDist - activeBody.radius);
 
     const near = Math.max(120, Math.min(altitude * 0.08, activeBody.radius * 0.45));
-    const horizonDist = Math.sqrt(Math.max(0, camDist * camDist - activeBody.radius * activeBody.radius));
-    const far = Math.max(camDist + activeBody.radius * 2.2, horizonDist * 2.5);
+    const horizonDist = Math.sqrt(
+      Math.max(0, camDist * camDist - activeBody.radius * activeBody.radius)
+    );
+    const far = Math.max(camDist + activeBody.radius * 3.0, horizonDist * 2.5);
 
     this.localCamera.position.set(localCamPos64.x, localCamPos64.y, localCamPos64.z);
     this.localCamera.quaternion.copy(camQuat);
@@ -284,20 +322,29 @@ export class MultiPlanetEngine {
     this.localCamera.far = far;
     this.localCamera.updateProjectionMatrix();
 
-    // 3. Update active planet quadtree streaming.
-    // Keep Pass 2 strictly inside 5.2 planetary radii so distant worlds can pass
-    // cleanly in front of each other with true depth occlusion during deep-space zoom-out.
+    // Keep physical heliocentric direction synced for Pass 2 lighting
+    this._syncLocalLighting(activeBody);
+
+    // 3. Update active body local renderer inside its Pass 2 radius threshold
     const viewportHeight = this.renderer.domElement.clientHeight || window.innerHeight;
-    const useLocalPass = camDist < activeBody.radius * 5.2;
+    const localPassFactor = activeBody.localPassRadiusFactor ?? 5.2;
+    const useLocalPass = camDist < activeBody.radius * localPassFactor;
     if (useLocalPass) {
-      activeGlobe.update(this.localCamera, viewportHeight, this.frameCount);
+      activeGlobe.update(this.localCamera, viewportHeight, this.frameCount, this.elapsedSec);
     }
     const localReadyToShow = useLocalPass && activeGlobe.isRootReady();
 
-    // 4. Sync Pass 1 floating-origin space scene (hide active proxy ONLY once Pass 2 roots are ready)
+    // 4. Sync Pass 1 floating-origin space scene (hide active proxy ONLY once Pass 2 is ready)
     const aspect =
       (this.renderer.domElement.clientWidth || window.innerWidth) / Math.max(1, viewportHeight);
-    this.spaceScene.update(camWorld64, camQuat, aspect, this.activeBodyId, localReadyToShow);
+    this.spaceScene.update(
+      camWorld64,
+      camQuat,
+      aspect,
+      this.activeBodyId,
+      localReadyToShow,
+      this.elapsedSec
+    );
 
     // 5. Two-Pass Render: SpaceScene -> Clear Depth -> LocalScene
     this.renderer.clear(true, true, true);
@@ -314,6 +361,7 @@ export class MultiPlanetEngine {
       const snap = this.flightController.getTelemetrySnapshot();
       const payload = {
         bodyId: activeBody.id,
+        bodyType: activeBody.type,
         bodyName: activeBody.name,
         latDeg: snap.latDeg,
         lonDeg: snap.lonDeg,
@@ -321,6 +369,7 @@ export class MultiPlanetEngine {
         isFlying: snap.isFlying,
         visibleTiles: localReadyToShow ? activeGlobe.visibleTileCount : 0,
         maxZoom: localReadyToShow ? activeGlobe.maxVisibleZoom : 0,
+        localReady: localReadyToShow,
         fps: this.fps,
       };
       for (const cb of this._telemetryListeners) {

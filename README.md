@@ -1,20 +1,22 @@
 # Solar Atlas — Multi-Planetary 3D Mapping App
 
-A single-binary Go + Three.js (standard JavaScript) web application demonstrating seamless interplanetary flight with streaming multi-LOD imagery and 3D terrain elevation across **Earth**, **Moon**, and **Mars**. All frontend code, vendored Three.js modules, and global Moon/Mars DEM assets are compiled directly into one static binary.
+A single-binary Go + Three.js (standard JavaScript) web application demonstrating seamless interplanetary flight across a compressed heliocentric solar system with a radiant procedural **Sun**, realistic inclined Keplerian orbital planes, and streaming multi-LOD imagery and 3D terrain elevation across **Earth**, **Moon**, and **Mars**. All frontend code, vendored Three.js modules, and global Moon/Mars DEM assets are compiled directly into one static binary.
 
 ## Architecture Highlights
 
 1. **Single-Binary Go Server (`cmd/solaratlas/`, `internal/server/`, `web/embed.go`)**
    - Pure-Go (`CGO_ENABLED=0`) HTTP server embedding `web/static/` via `go:embed`, exposing `GET /api/health` with build metadata, security headers, and graceful shutdown.
 
-2. **Float64 Floating Origin + Compressed Solar System (`web/static/src/config/bodies.js`, `web/static/src/math/float64.js`)**
-   - Planetary radii are true-to-life (Earth `6,371 km`, Moon `1,737 km`, Mars `3,390 km`), while interplanetary spacing is compressed (~6–16 Earth radii) so neighboring worlds stay visible in the sky and flight takes 3–4 seconds.
-   - All planetary and camera coordinates are tracked in JS `Float64`, anchoring `(0, 0, 0)` to the active planet with an atomic mid-flight origin swap.
+2. **Heliocentric Float64 Orbits & Compressed Solar System (`web/static/src/config/bodies.js`, `web/static/src/math/orbits.js`, `web/static/src/math/float64.js`)**
+   - Planetary and lunar radii are true-to-life (Earth `6,371 km`, Moon `1,737 km`, Mars `3,390 km`), while the Sun (`82,000 km`) and interplanetary orbital corridors are scaled down for snappy flight with reserved non-overlapping room for Mercury, Venus, gas/ice giants, and major moons (see [docs/solar-system.md](docs/solar-system.md)).
+   - Bodies sit on realistic J2000 inclined Keplerian orbital planes (Earth `0.00°`, Moon `5.145°` around Earth, Mars `1.85°`) with real eccentricities and sidereal periods ready for live orbital simulation.
+   - All coordinates are tracked in JS `Float64`, anchoring `(0, 0, 0)` to the active body in Pass 2 with an atomic mid-flight origin swap.
 
-3. **Two-Pass Rendering Pipeline (`web/static/src/engine/MultiPlanetEngine.js`, `web/static/src/engine/SpaceScene.js`)**
-   - **Pass 1 (Space Scene):** Starfield, Sun corona, guide arcs, and lightweight distant proxy spheres (textured dynamically from the same live root imagery tiles as Pass 2 for an invisible seam).
+3. **Radiant Procedural Sun & Two-Pass Pipeline (`web/static/src/engine/SunRenderer.js`, `MultiPlanetEngine.js`, `SpaceScene.js`)**
+   - **Flyable Sun (`SunRenderer.js`):** Animated 3D domain-warped boiling photosphere (with Photosphere, H-Alpha Chromosphere, and SDO 171 Å EUV views), distance-invariant volumetric coronal streamers, 3D magnetic prominence loops, and starlight halo glare.
+   - **Pass 1 (Space Scene):** Starfield, heliocentric zero-decay `PointLight` at the Sun, parent-anchored 3D Keplerian orbital paths, radiant Sun body, and lightweight distant proxy spheres textured dynamically from the same live root imagery tiles as Pass 2.
    - **Clear Depth Buffer**
-   - **Pass 2 (Local Planet Scene):** High-res quadtree imagery + displaced 3D terrain meshes for *only* the active planet, using tight altitude-adaptive near/far clipping planes. A readiness gate keeps Pass 1's proxy visible until Pass 2's root tiles finish loading.
+   - **Pass 2 (Local Body Scene):** High-res quadtree imagery + displaced 3D terrain meshes (or full-detail procedural Sun) for *only* the active body, using tight altitude-adaptive near/far clipping planes and a readiness gate.
 
 4. **Spherical Quadtree Terrain & Open Data (`web/static/src/terrain/`, `web/static/src/math/elevation.js`)**
    - Supports both **Web Mercator (`EPSG:3857`)** for Earth and **Equirectangular (`EPSG:4326`)** for Moon and Mars.
@@ -52,9 +54,13 @@ CLI flags:
 
 ## Controls
 
-- **Left-drag:** Orbit / pan across planetary surface
+- **Left-drag:** Orbit / pan across planetary or solar surface
 - **Right-drag** (or **Shift/Ctrl + Drag**): Tilt toward horizon & rotate heading
-- **Scroll wheel:** Smooth exponential zoom from surface ridges out to interplanetary space
+- **Scroll wheel:** Smooth exponential zoom from surface ridges out to solar-system orbital scale
 - **Double-click:** Zoom smoothly into a surface spot
-- **Click a distant planet in the sky** (or press `1` Earth, `2` Moon, `3` Mars): Seamless interplanetary flight
-- **`R`:** Reset orbital view on the active planet
+- **Click any body in the sky** (or press `1` Sun, `2` Earth, `3` Moon, `4` Mars): Seamless interplanetary flight
+- **`R`:** Reset orbital view on the active body
+
+## Documentation
+
+- [Solar System Scale & Orbital Mechanics](docs/solar-system.md) — Heliocentric J2000 orbital planes, reserved full-system orbital slots, radiant Sun shaders, and live-orbit roadmap.

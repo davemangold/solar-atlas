@@ -6,21 +6,22 @@ Living guidance for agents working in `solar-atlas`. Keep entries concise; addit
 
 Orientation for this workspace—repository layout, active projects, key files, and common commands.
 
-- **Active Project**: Solar Atlas — a single-binary Go + Three.js (standard JavaScript) multi-planetary 3D mapping web app demonstrating seamless interplanetary flight with streaming multi-LOD imagery and 3D terrain elevation across Earth, Moon, and Mars.
+- **Active Project**: Solar Atlas — a single-binary Go + Three.js (standard JavaScript) multi-planetary 3D solar system app demonstrating seamless interplanetary flight across a compressed heliocentric solar system with a radiant flyable Sun, realistic inclined Keplerian orbital planes, and streaming multi-LOD imagery and 3D terrain elevation across Earth, Moon, and Mars.
 - **Key Files**:
   - `cmd/solaratlas/main.go` — Server entry point (CLI flags `-addr`, `-version`; `SOLARATLAS_ADDR` env override; graceful shutdown; prints local and LAN URLs).
   - `internal/server/{server.go,server_test.go}` — Embedded static file server, security headers, `GET /api/health`, JSON `/api/` 404 catch-all, and HTTP unit tests.
   - `web/embed.go` & `web/static/` — Embedded frontend bundle (`go:embed static`), containing:
     - `web/static/{index.html,styles/main.css,src/main.js}` — App shell (importmap for vendored Three.js), HUD layout/styling, and entry point wiring `MultiPlanetEngine` and `HudController`.
-    - `web/static/src/config/bodies.js` — Planetary body catalog (`BODIES`, `BODY_MAP`, `SPACE_SCALE`) defining Float64 radii/positions, projections, imagery layers, DEM sources, atmosphere settings, and landmarks.
-    - `web/static/src/engine/{MultiPlanetEngine.js,SpaceScene.js,Atmosphere.js}` — Two-pass WebGL rendering pipeline (Pass 1 floating-origin space scene and proxy spheres; Pass 2 local active planet scene), atmospheric limb/sky shader, and throttled telemetry/body-change events.
+    - `web/static/src/config/bodies.js` — Solar System catalog (`BODIES` in order Sun, Earth, Moon, Mars; `BODY_MAP`; `SOLAR_SYSTEM_SLOTS` reserving space for all 8 planets & moons) with J2000 orbital elements, spectral/imagery layers, DEM sources, and landmarks.
+    - `web/static/src/engine/{MultiPlanetEngine.js,SpaceScene.js,SunRenderer.js,Atmosphere.js}` — Two-pass heliocentric WebGL pipeline (Pass 1 space scene, `PointLight` at Sun, 3D orbital paths, proxies; Pass 2 local active body), radiant procedural Sun (`SunGlobe` + photosphere/corona/prominence shaders), and atmospheric limb/sky shader.
     - `web/static/src/terrain/{QuadtreeGlobe.js,TileCache.js,TileMeshBuilder.js}` — Spherical quadtree LOD terrain (Web Mercator `EPSG:3857` and Equirectangular `EPSG:4326`), RTC tile meshes with downward edge skirts, and concurrency-limited priority tile/DEM cache.
-    - `web/static/src/camera/FlightController.js` — Float64 orbital camera controller (orbit, tilt/heading, exponential zoom, surface picking, and Bezier interplanetary flight with atomic origin swap).
-    - `web/static/src/math/{float64.js,elevation.js}` — Float64 geodetic/spherical math and 24-bit Terrarium PNG DEM decoder/sampler.
-    - `web/static/src/hud/HudController.js` — Decoupled minimal HUD communicating solely through `MultiPlanetEngine`'s public API and telemetry callbacks.
+    - `web/static/src/camera/FlightController.js` — Float64 orbital camera controller (orbit, tilt/heading, wide solar-system zoom, surface picking, and sun-avoiding Bezier interplanetary flight with atomic origin swap).
+    - `web/static/src/math/{float64.js,orbits.js,elevation.js}` — Float64 geodetic/spherical math, J2000 Keplerian orbital mechanics (`solveKepler`, `sampleOrbitPath64`, `updateSystemPositions64`), and 24-bit Terrarium PNG DEM decoder/sampler.
+    - `web/static/src/hud/HudController.js` — Decoupled minimal HUD (body bar in Sun/Earth/Moon/Mars order, dynamic `1–N` shortcuts, Night Light & Orbital Paths controls, telemetry).
     - `web/static/assets/{moon_lola_dem.png,mars_mola_dem.png}` — Global NASA PDS LRO LOLA and MGS MOLA Terrarium-encoded elevation maps.
     - `web/static/vendor/{three.module.min.js,three.core.min.js}` — Vendored Three.js r172 ES modules (no Node/npm install or frontend build step required).
   - `build/{build.sh,test.sh}` — Pure-Go build and test scripts (`CGO_ENABLED=0`, Snap Go `PATH`, embedded version metadata -> `bin/solaratlas`).
+  - `docs/solar-system.md` — Compressed solar system scale model, reserved full-system orbital slots, Keplerian mechanics, and live-orbit roadmap.
 - **Common Commands**:
   - Test & vet: `./build/test.sh` (or `CGO_ENABLED=0 go test -v ./...`)
   - Build: `./build/build.sh` (add `--skip-tests` for fast local rebuilds to `bin/solaratlas`)
