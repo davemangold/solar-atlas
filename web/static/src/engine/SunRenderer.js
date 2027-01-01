@@ -113,38 +113,46 @@ const PHOTOSPHERE_FRAG = /* glsl */ `
     float ndotv = clamp(dot(N, V), 0.0, 1.0);
 
     // 1. Cheap 2-lookup turbulent 3D domain warp (replaces 12 analytic snoise calls)
-    float t = uTime * 0.085;
-    vec3 wp = dir * 4.2;
+    float t = uTime * 0.06;
+    vec3 wp = dir * 9.5;
     vec2 w0 = vnoise2(wp + vec3(t, -t * 0.6, t * 0.4));
     vec2 w1 = vnoise2(OCTAVE_ROT * wp * 1.9 + vec3(-t * 0.5, t * 0.8, -t * 0.3));
     vec3 warp = vec3(w0.x + w1.x * 0.45, w0.y - w1.y * 0.45, w1.x + w0.y * 0.45);
 
-    // 2. Single shared 5-octave multi-scale plasma pass (5 texture reads total)
-    //    Coarse octaves (.x) drive supergranulation, (.y) drive independent sunspots/faculae,
-    //    fine octaves drive granulation, H-Alpha filaments, and EUV coronal loops.
-    vec3 q = dir * 5.2 + warp * 0.82 + vec3(0.0, t * 0.35, 0.0);
+    // 2. Single shared 5-octave multi-scale plasma pass (still 7 texture reads total)
+    //    Higher spatial scale (~2.2x finer) gives intricate granulation, filaments, and compact
+    //    sunspot groups, with hardware fwidth() LOD attenuation to prevent distant shimmer.
+    vec3 q = dir * 11.5 + warp * 0.68 + vec3(0.0, t * 0.35, 0.0);
     vec2 o0 = vnoise2(q);
     q = OCTAVE_ROT * q * 2.04 + vec3(-t * 0.35, t * 0.25, t * 0.30);
     vec2 o1 = vnoise2(q);
     q = OCTAVE_ROT * q * 2.06 + vec3(t * 0.45, -t * 0.30, -t * 0.25);
-    float o2 = vnoise(q);
+    vec2 o2 = vnoise2(q);
     q = OCTAVE_ROT * q * 2.05 - vec3(t * 0.55, 0.0, t * 0.40);
     float o3 = vnoise(q);
     q = OCTAVE_ROT * q * 2.04 + vec3(t * 0.70);
     float o4 = vnoise(q);
 
-    float superGranule = (o0.x * 0.68 + o1.x * 0.32) * 1.18;
-    float fineGranule = (o2 * 0.54 + o3 * 0.30 + o4 * 0.16) * 1.24;
+    float pxScale = length(fwidth(dir));
+    float lod3 = 1.0 - smoothstep(0.018, 0.045, pxScale);
+    float lod4 = 1.0 - smoothstep(0.009, 0.022, pxScale);
 
-    // Active magnetic sunspot belt near ±10°..±28° latitude (uses free .y channel of o0/o1)
+    float superGranule = (o0.x * 0.64 + o1.x * 0.36) * 1.16;
+    float fineGranule = (o2.x * 0.52 + o3 * 0.31 * lod3 + o4 * 0.17 * lod4) * 1.24;
+
+    // Compact magnetic sunspot groups & bright faculae along ±10°..±28° active latitude belts:
+    // o0.y clusters sparse active regions; free o1.y/o2.y carve small crisp umbra + penumbra spots.
     float beltMask = exp(-pow((abs(dir.y) - 0.25) * 4.8, 2.0));
-    float spotNoise = (o0.y * 0.66 + o1.y * 0.34) * 1.25;
-    float sunspots = smoothstep(-0.28, -0.56, spotNoise) * beltMask;
-    float faculae = smoothstep(0.28, 0.62, spotNoise) * beltMask;
+    float activeRegion = smoothstep(-0.08, 0.42, o0.y) * beltMask;
+    float spotField = (o1.y * 0.62 + o2.y * 0.38) * 1.25;
+    float penumbra = smoothstep(-0.22, -0.44, spotField) * activeRegion;
+    float umbraSpot = smoothstep(-0.44, -0.66, spotField) * activeRegion;
+    float sunspots = penumbra * 0.42 + umbraSpot * 0.58;
+    float faculae = smoothstep(0.24, 0.62, spotField) * activeRegion;
 
     // Combine plasma heat signal in [0, 1.45]
-    float plasma = 0.58 + superGranule * 0.30 + fineGranule * 0.24;
-    plasma = plasma - sunspots * 0.64 + faculae * 0.40;
+    float plasma = 0.58 + superGranule * 0.28 + fineGranule * 0.25;
+    plasma = plasma - sunspots * 0.68 + faculae * 0.42;
     plasma = clamp(plasma, 0.04, 1.45);
 
     // Physical limb darkening + incandescent chromospheric rim flare
@@ -159,7 +167,7 @@ const PHOTOSPHERE_FRAG = /* glsl */ `
       vec3 hotOrange = vec3(1.65, 0.66, 0.16);
       vec3 flareWhite = vec3(2.2, 1.65, 0.95);
 
-      float filament = abs(o1.x * 0.52 + o2 * 0.48) * 1.35;
+      float filament = abs(o1.x * 0.52 + o2.x * 0.48) * 1.35;
       float h = clamp(plasma * 0.82 + (1.0 - clamp(filament, 0.0, 1.0)) * 0.36, 0.0, 1.4);
       col = mix(deepRed, midCrimson, smoothstep(0.08, 0.45, h));
       col = mix(col, hotOrange, smoothstep(0.45, 0.88, h));
@@ -173,7 +181,7 @@ const PHOTOSPHERE_FRAG = /* glsl */ `
       vec3 brightGold = vec3(2.05, 1.42, 0.36);
       vec3 euvCore = vec3(2.5, 2.35, 1.85);
 
-      float ridge = 1.0 - abs(o2 * 0.64 + o3 * 0.36) * 1.35;
+      float ridge = 1.0 - abs(o2.x * 0.64 + o3 * 0.36 * lod3) * 1.35;
       float loops = pow(clamp(ridge, 0.0, 1.0), 3.0) * (0.45 + 0.9 * beltMask);
       float euv = clamp(plasma * 0.65 + loops * 0.85 + faculae * 0.45, 0.0, 1.5);
       col = mix(darkBase, goldMid, smoothstep(0.08, 0.48, euv));
@@ -238,9 +246,9 @@ const CORONA_FRAG = /* glsl */ `
 
     // Animated 3D coronal streamers via 2 fast texture lookups
     vec3 dir = normalize(closestPt + vec3(1e-5));
-    float t = uTime * 0.16;
-    float streamA = vnoise(dir * 6.5 + vec3(t, -t * 0.6, t * 0.4));
-    float streamB = vnoise(OCTAVE_ROT * dir * 13.5 - vec3(t * 0.8, t * 0.5, -t * 0.7));
+    float t = uTime * 0.12;
+    float streamA = vnoise(dir * 10.5 + vec3(t, -t * 0.6, t * 0.4));
+    float streamB = vnoise(OCTAVE_ROT * dir * 22.0 - vec3(t * 0.8, t * 0.5, -t * 0.7));
     float streamers = 0.72 + 0.36 * streamA + 0.18 * streamB;
     float radialMask = smoothstep(1.0, 0.0, radialT);
     float corona = (baseFalloff * streamers * 0.92 + innerFlare) * radialMask;
@@ -317,12 +325,12 @@ const PROMINENCE_FRAG = /* glsl */ `
 
 // Curated active-region magnetic prominence loops arching off the solar surface
 const PROMINENCE_SPECS = [
-  { lat1: 12, lon1: -34, lat2: 20, lon2: -14, height: 0.19, tube: 0.015, phase: 0.0 },
-  { lat1: 10, lon1: 28, lat2: 22, lon2: 46, height: 0.14, tube: 0.012, phase: 1.4 },
-  { lat1: -14, lon1: 106, lat2: -3, lon2: 128, height: 0.21, tube: 0.016, phase: 2.7 },
-  { lat1: -22, lon1: -124, lat2: -10, lon2: -104, height: 0.16, tube: 0.013, phase: 4.1 },
-  { lat1: 24, lon1: 158, lat2: 14, lon2: 176, height: 0.15, tube: 0.012, phase: 5.2 },
-  { lat1: -8, lon1: 58, lat2: -18, lon2: 72, height: 0.12, tube: 0.011, phase: 3.3 },
+  { lat1: 13, lon1: -30, lat2: 19, lon2: -18, height: 0.12, tube: 0.0085, phase: 0.0 },
+  { lat1: 12, lon1: 31, lat2: 20, lon2: 43, height: 0.09, tube: 0.007, phase: 1.4 },
+  { lat1: -13, lon1: 110, lat2: -5, lon2: 124, height: 0.13, tube: 0.009, phase: 2.7 },
+  { lat1: -20, lon1: -120, lat2: -12, lon2: -108, height: 0.10, tube: 0.0075, phase: 4.1 },
+  { lat1: 22, lon1: 162, lat2: 15, lon2: 173, height: 0.095, tube: 0.007, phase: 5.2 },
+  { lat1: -10, lon1: 60, lat2: -17, lon2: 70, height: 0.08, tube: 0.0065, phase: 3.3 },
 ];
 
 /**
