@@ -229,8 +229,7 @@ function getHardBodyRadius(body) {
     return body.radius * 1.68;
   }
   const clearance = Math.min(1600, Math.max(180, body.radius * 0.14));
-  const demPad = body.dem ? Math.min(body.radius * 0.15, Math.max(0, body.dem.maxElevation) * 3.5) : 0;
-  return body.radius + Math.max(clearance, demPad);
+  return body.radius + clearance;
 }
 
 /**
@@ -459,7 +458,7 @@ export class FlightController {
       if (surface) {
         const body = this.hooks.getActiveBody();
         const minAlt = this._getMinAltitude(body);
-        const nextRange = Math.max(minAlt, body.radius * 0.004, this.range * 0.38);
+        const nextRange = Math.max(minAlt, this.range * 0.38);
         this.flyToSurface(body.id, {
           lat: surface.latRad * RAD2DEG,
           lon: surface.lonRad * RAD2DEG,
@@ -609,10 +608,22 @@ export class FlightController {
   _computeLiveDestPose(f) {
     let latRad = f.destLatRad;
     let lonRad = f.destEclLonRad;
+    let surfaceElev = 0;
     if (f.trackSpin && f.destBodyUnit) {
       const ecl = this._bodyUnitToEclipticSpherical(f.destAnchor, f.destBodyUnit);
       latRad = ecl.latRad;
       lonRad = ecl.lonRad;
+      if (
+        f.destAnchor.radius > 0 &&
+        f.destRange < f.destAnchor.radius * 0.4 &&
+        f.destAnchor.id === this.hooks.getActiveBody().id
+      ) {
+        const bodyGeo = cartesianToGeodetic(f.destBodyUnit);
+        surfaceElev = Math.max(
+          0,
+          this.hooks.sampleTerrainElevation(bodyGeo.latRad, bodyGeo.lonRad)
+        );
+      }
     }
 
     const pose = computeOrbitPose(
@@ -622,7 +633,7 @@ export class FlightController {
       f.destRange,
       f.destTiltRad,
       f.destHeadingRad,
-      0
+      surfaceElev
     );
     return { ...pose, latRad, lonRad };
   }
@@ -866,6 +877,10 @@ export class FlightController {
 
     for (let iter = 0; iter < 2; iter++) {
       for (const body of bodies) {
+        // Same-body spherical arcs use local sampled terrain clearance on destAnchor
+        // instead of the interplanetary 1.38R transit envelope.
+        if (f.isSameBody && f.destAnchor && body.id === f.destAnchor.id) continue;
+
         const safeR = this._clearanceRadiusForFlight(
           body,
           rawT,
@@ -894,6 +909,39 @@ export class FlightController {
       }
     }
     return safePos;
+  }
+
+  /**
+   * Enforce local terrain / photosphere / comet-lobe surface floor around the active anchor
+   * (shared identically between same-body flights and manual orbit mode).
+   */
+  _enforceActiveBodySurfaceFloor(anchor, worldPos64) {
+    if (!anchor || !anchor.radius) return worldPos64;
+    const localPos = sub64(worldPos64, anchor.position64);
+    let bodyFixedCam = localPos;
+    if (anchor.orientationQuat) {
+      _tmpInvQuat.copy(anchor.orientationQuat).invert();
+      _tmpVec.set(localPos.x, localPos.y, localPos.z).applyQuaternion(_tmpInvQuat);
+      bodyFixedCam = { x: _tmpVec.x, y: _tmpVec.y, z: _tmpVec.z };
+    }
+    const camGeo = cartesianToGeodetic(bodyFixedCam);
+    const camGroundElev = Math.max(
+      0,
+      this.hooks.sampleTerrainElevation(camGeo.latRad, camGeo.lonRad)
+    );
+    const minClearance =
+      anchor.type === 'star'
+        ? this._getMinAltitude(anchor) * 0.85
+        : Math.min(1600, Math.max(180, anchor.radius * 0.14));
+    const minRadius = Math.max(
+      anchor.radius + camGroundElev + minClearance,
+      anchor.type === 'comet' ? anchor.radius * 1.68 : 0
+    );
+    if (camGeo.radius < minRadius) {
+      const lifted = scale64(normalize64(localPos), minRadius);
+      return add64(anchor.position64, lifted);
+    }
+    return worldPos64;
   }
 
   /**
@@ -1103,21 +1151,17 @@ export class FlightController {
         dir = { x: _tmpVec.x, y: _tmpVec.y, z: _tmpVec.z };
       }
 
-      const hardSurfaceR = getHardBodyRadius(f.destAnchor);
       const arcLift = f.destAnchor.radius * Math.min(1.4, arc.angle * 0.45);
       const midBase = 0.5 * (arc.rStart + rEndLive);
-      const targetMidR = Math.max(
-        midBase,
-        hardSurfaceR + arcLift * 0.35,
-        f.destAnchor.radius + arcLift
-      );
+      const targetMidR = Math.max(midBase, f.destAnchor.radius + arcLift);
       const r =
         (1 - u) * arc.rStart +
         u * rEndLive +
         Math.max(0, targetMidR - midBase) * (4 * u * (1 - u));
 
       const candidatePos = add64(f.destAnchor.position64, scale64(dir, r));
-      this.cameraWorldPos64 = this._enforceLiveFlightClearance(candidatePos, prevPos64, f, rawT);
+      const clearedOthers = this._enforceLiveFlightClearance(candidatePos, prevPos64, f, rawT);
+      this.cameraWorldPos64 = this._enforceActiveBodySurfaceFloor(f.destAnchor, clearedOthers);
     }
 
     // Atomic mid-flight floating-origin swap when arriving at a planetary/solar body
@@ -1235,32 +1279,9 @@ export class FlightController {
       targetElev
     );
 
-    // Surface / photosphere / comet-lobe collision floor in body-fixed coordinates
-    let bodyFixedCam = pose.localPos;
-    if (anchor.orientationQuat) {
-      _tmpInvQuat.copy(anchor.orientationQuat).invert();
-      _tmpVec.set(pose.localPos.x, pose.localPos.y, pose.localPos.z).applyQuaternion(_tmpInvQuat);
-      bodyFixedCam = { x: _tmpVec.x, y: _tmpVec.y, z: _tmpVec.z };
-    }
-    const camGeo = cartesianToGeodetic(bodyFixedCam);
-    const camGroundElev = Math.max(
-      0,
-      this.hooks.sampleTerrainElevation(camGeo.latRad, camGeo.lonRad)
-    );
-    const minClearance =
-      anchor.type === 'star'
-        ? this._getMinAltitude(anchor) * 0.85
-        : Math.min(1600, Math.max(180, anchor.radius * 0.14));
-    const minRadius = Math.max(
-      anchor.radius + camGroundElev + minClearance,
-      anchor.type === 'comet' ? anchor.radius * 1.68 : 0
-    );
-    if (camGeo.radius < minRadius) {
-      const lifted = scale64(normalize64(pose.localPos), minRadius);
-      pose.worldPos64 = add64(anchor.position64, lifted);
-    }
-
-    this.cameraWorldPos64 = this._enforceManualOtherBodiesClearance(pose.worldPos64, anchor.id);
+    // Surface / photosphere / comet-lobe collision floor + neighboring body clearance
+    const flooredPos = this._enforceActiveBodySurfaceFloor(anchor, pose.worldPos64);
+    this.cameraWorldPos64 = this._enforceManualOtherBodiesClearance(flooredPos, anchor.id);
     this.cameraQuat.copy(pose.quaternion);
   }
 
