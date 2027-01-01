@@ -474,7 +474,11 @@ export class MultiPlanetEngine {
       this._syncLocalLighting(activeBody);
 
       const localPassFactor = activeBody.localPassRadiusFactor ?? 5.2;
-      const useLocalPass = camDist < activeBody.radius * localPassFactor;
+      const localPassLimit =
+        activeBody.type === 'comet'
+          ? Math.max(activeBody.radius * localPassFactor, 250_000)
+          : activeBody.radius * localPassFactor;
+      const useLocalPass = camDist < localPassLimit;
       if (useLocalPass) {
         activeGlobe.update(this.localCamera, viewportHeight, this.frameCount, this.elapsedSec);
       }

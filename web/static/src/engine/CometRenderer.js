@@ -250,8 +250,8 @@ export function createCometSpaceVisuals(body, spaceScale) {
   const cfg = body.cometVisual || {};
   const group = new THREE.Group();
 
-  // Pickable core sphere (sized comfortably for raycasting; tiny true nucleus renders in Pass 2)
-  const coreRadius = Math.max(body.radius * spaceScale, 0.9);
+  // True physical scale so Pass 1 matches Pass 2 1:1 (distant picking uses SpaceScene's beacon fallback)
+  const coreRadius = body.radius * spaceScale;
   const coreGeom = createCometNucleusGeometry(coreRadius, cfg.shape || 'peanut', cfg.seed || 1, 2);
   const coreMat = new THREE.MeshLambertMaterial({ vertexColors: true });
   const coreMesh = new THREE.Mesh(coreGeom, coreMat);
@@ -297,6 +297,9 @@ export function createCometSpaceVisuals(body, spaceScale) {
   group.add(ionTail);
   group.add(dustTail);
 
+  const handoffMeters = Math.max(body.radius * (body.localPassRadiusFactor || 22), 250_000);
+  const localComaSpaceScale = body.radius * 8.5 * spaceScale;
+
   return {
     group,
     mesh: coreMesh,
@@ -315,12 +318,16 @@ export function createCometSpaceVisuals(body, spaceScale) {
         1.45
       );
 
+      // Smoothly expand from Pass 2 local coma scale at handoff to grand Solar System coma & tails
+      const farMix = THREE.MathUtils.smoothstep(camDistMeters, handoffMeters, handoffMeters * 10);
+      const tailMix = 0.25 + 0.75 * farMix;
+
       // Ion tail points strictly anti-sunward
       _tmpDir.copy(antiSunDir).normalize();
       ionTail.quaternion.setFromUnitVectors(_zForward, _tmpDir);
       ionTail.scale.set(1, 1, 0.42 + 0.78 * activity);
       ionTail.material.uniforms.uTime.value = elapsedSec;
-      ionTail.material.uniforms.uIntensity.value = 0.22 + 0.56 * activity;
+      ionTail.material.uniforms.uIntensity.value = (0.22 + 0.56 * activity) * tailMix;
 
       // Dust tail sweeps smoothly between anti-sunward and anti-velocity orbital wake
       _tmpDustDir.copy(_tmpDir).multiplyScalar(0.76);
@@ -331,13 +338,14 @@ export function createCometSpaceVisuals(body, spaceScale) {
       dustTail.quaternion.setFromUnitVectors(_zForward, _tmpDustDir);
       dustTail.scale.set(1, 1, 0.38 + 0.72 * activity);
       dustTail.material.uniforms.uTime.value = elapsedSec;
-      dustTail.material.uniforms.uIntensity.value = 0.16 + 0.40 * activity;
+      dustTail.material.uniforms.uIntensity.value = (0.16 + 0.40 * activity) * tailMix;
 
-      // Coma halo brightens with insolation and softens slightly right at close nucleus inspection
-      const nearFade = THREE.MathUtils.smoothstep(camDistMeters, body.radius * 4, body.radius * 26);
-      const comaScale = comaBaseScale * (0.65 + 0.65 * activity);
+      // Coma halo matches Pass 2 local coma size/opacity at handoff and blooms cleanly as you zoom out
+      const fullComaScale = comaBaseScale * (0.65 + 0.65 * activity);
+      const comaScale = THREE.MathUtils.lerp(localComaSpaceScale, fullComaScale, farMix);
       comaSprite.scale.set(comaScale, comaScale, 1);
-      comaMat.opacity = (0.28 + 0.65 * Math.min(1, activity)) * (0.25 + 0.75 * nearFade);
+      const fullOpacity = 0.28 + 0.65 * Math.min(1, activity);
+      comaMat.opacity = THREE.MathUtils.lerp(0.3, fullOpacity, farMix);
     },
   };
 }
