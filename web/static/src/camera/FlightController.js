@@ -251,6 +251,25 @@ function getTransitBodyRadius(body) {
 }
 
 /**
+ * Relaxed arc comfort clearance radius used by the global Bezier arc planner so
+ * interplanetary flights curve gracefully wide around intervening bodies (especially
+ * the Sun and ringed giants) rather than skimming or jogging past them.
+ */
+function getArcComfortRadius(body) {
+  if (!body || !body.radius) return 0;
+  if (body.type === 'star') {
+    return body.radius * 3.8; // Majestic wide slingshot well clear of the 1.9x corona
+  }
+  if (body.rings) {
+    return body.radius * (body.rings.outerScale + 0.85);
+  }
+  if (body.type === 'comet') {
+    return Math.max(body.radius * 4.0, 80_000);
+  }
+  return body.radius * 2.5;
+}
+
+/**
  * Unified Planetary Orbit, System Overview, and Collision-Free Interplanetary Flight Controller.
  */
 export class FlightController {
@@ -686,10 +705,15 @@ export class FlightController {
   }
 
   /**
-   * Build a smooth, obstacle-free 49-waypoint path from `startPos64` to `endPos64` that
-   * clears EVERY celestial body (departure body, destination body, Sun + corona, ringed
-   * planets, and all intermediate planets, dwarfs, moons, and comets) across both
-   * waypoints AND intermediate line segments.
+   * Build a smooth, grand-arc trajectory from `startPos64` to `endPos64` that naturally
+   * curves around ALL intervening bodies (Sun + corona, ringed planets, and every other
+   * planet, dwarf, moon, and comet) using ONE continuous global cubic Bezier arc.
+   *
+   * Evaluates multiple clean global arc planes (in-plane left/right with subtle ecliptic lift,
+   * plus arched north/south bypasses), analytically bows P1 and P2 along the chosen arc plane
+   * until every segment clears every intervening body's comfort radius, and picks the shortest,
+   * smoothest unobstructed grand arc. Only in rare multi-body sandwich edge cases does a wide
+   * Gaussian-smoothed waypoint refinement run as a secondary safety net.
    */
   _buildCollisionFreeWaypoints(
     startPos64,
@@ -702,6 +726,7 @@ export class FlightController {
     const chordVec = sub64(endPos64, startPos64);
     const chord = len64(chordVec) || 1;
     const chordDir = scale64(chordVec, 1 / chord);
+    const negChordDir = scale64(chordDir, -1);
 
     const startOutward =
       startAnchor.radius > 0
@@ -712,158 +737,298 @@ export class FlightController {
         ? normalize64(sub64(endPos64, destAnchor.position64))
         : normalize64(endPos64);
 
-    // Choose a consistent lateral bypass vector perpendicular to the flight chord
-    let sideDir = cross64(chordDir, ECLIPTIC_UP_64);
-    if (len64(sideDir) < 1e-4) {
-      sideDir = { x: 1, y: 0, z: 0 };
+    // Orthonormal plane perpendicular to chordDir: lateral in-ecliptic `side` + ecliptic-north `upPerp`
+    let side = cross64(chordDir, ECLIPTIC_UP_64);
+    if (len64(side) < 1e-4) {
+      side = { x: 1, y: 0, z: 0 };
     } else {
-      sideDir = normalize64(sideDir);
+      side = normalize64(side);
     }
-    // Curve toward whichever lateral side start/end naturally lean so we take the shorter arc
-    const lateralBias = dot64(startOutward, sideDir) + dot64(endOutward, sideDir);
-    if (lateralBias < -0.05) {
-      sideDir = scale64(sideDir, -1);
-    }
-    // Deterministic fallback escape direction (slightly elevated above ecliptic) for dead-center hits
-    const fallbackEscapeDir = normalize64(add64(scale64(sideDir, 0.92), scale64(ECLIPTIC_UP_64, 0.39)));
-
-    // Construct initial smooth Bezier control points that already swing around far-side departures/arrivals
-    const pullOut = Math.max(startAnchor.radius * 2.1, chord * 0.22);
-    const pullIn = Math.max(destAnchor.radius * 2.2, chord * 0.24);
-    const eclipticLift = { x: 0, y: chord * 0.04, z: 0 };
-
-    let p1;
-    if (startAnchor.radius > 0 && dot64(startOutward, chordDir) < 0.25) {
-      // Departing from the far or grazing side of startAnchor: swing gracefully around its limb
-      const startPerp = sub64(startOutward, scale64(chordDir, dot64(startOutward, chordDir)));
-      const startSide = len64(startPerp) > 0.15 ? normalize64(startPerp) : sideDir;
-      const startClear = Math.max(startAnchor.radius * 1.9, startDist * 1.28, chord * 0.22);
-      const wrapDir = normalize64(
-        add64(add64(scale64(startOutward, 0.55), scale64(startSide, 0.8)), scale64(chordDir, 0.22))
-      );
-      p1 = add64(add64(startAnchor.position64, scale64(wrapDir, startClear)), eclipticLift);
-    } else {
-      p1 = add64(
-        add64(add64(startPos64, scale64(startOutward, pullOut)), scale64(sideDir, chord * 0.08)),
-        eclipticLift
-      );
+    let upPerp = normalize64(cross64(side, chordDir));
+    if (upPerp.y < 0) {
+      upPerp = scale64(upPerp, -1);
     }
 
-    let p2;
-    const negChordDir = scale64(chordDir, -1);
-    if (destAnchor.radius > 0 && dot64(endOutward, negChordDir) < 0.25) {
-      // Arriving on the far or grazing side of destAnchor: swing gracefully around its limb
-      const endPerp = sub64(endOutward, scale64(chordDir, dot64(endOutward, chordDir)));
-      const endSide = len64(endPerp) > 0.15 ? normalize64(endPerp) : sideDir;
-      const destClear = Math.max(destAnchor.radius * 1.9, destDist * 1.28, chord * 0.22);
-      const wrapDir = normalize64(
-        add64(add64(scale64(endOutward, 0.55), scale64(endSide, 0.8)), scale64(negChordDir, 0.22))
-      );
-      p2 = add64(add64(destAnchor.position64, scale64(wrapDir, destClear)), eclipticLift);
-    } else {
-      p2 = add64(
-        add64(add64(endPos64, scale64(endOutward, pullIn)), scale64(sideDir, chord * 0.06)),
-        eclipticLift
-      );
-    }
-
-    // Sample initial smooth polyline (48 segments = 49 waypoints)
-    const segCount = 48;
-    const pts = new Array(segCount + 1);
-    for (let i = 0; i <= segCount; i++) {
-      pts[i] = cubicBezier64(startPos64, p1, p2, endPos64, i / segCount);
-    }
+    // 4 clean global arc bow planes: right/left in-ecliptic (slightly north) + high-arch north variants
+    const candidates = [
+      normalize64(add64(scale64(side, 1.0), scale64(upPerp, 0.22))),
+      normalize64(add64(scale64(side, -1.0), scale64(upPerp, 0.22))),
+      normalize64(add64(scale64(side, 0.42), scale64(upPerp, 0.91))),
+      normalize64(add64(scale64(side, -0.42), scale64(upPerp, 0.91))),
+    ];
 
     const bodies = this.hooks.getAllBodies ? this.hooks.getAllBodies() : [];
-    const totalPasses = 12;
-    const smoothPasses = 9;
+    const segCount = 48;
 
-    const pickEscapeDir = (fromCenter, safeR) => {
-      const d = len64(fromCenter);
-      if (d <= safeR * 0.12) return fallbackEscapeDir;
-      const radial = scale64(fromCenter, 1 / d);
-      if (d < safeR * 0.45) {
-        const w = (d - safeR * 0.12) / (safeR * 0.33);
-        return normalize64(add64(scale64(fallbackEscapeDir, 1 - w), scale64(radial, w)));
+    const getClearanceForBow = (body, t) => {
+      if (!body || !body.radius) return 0;
+      const isStart = startAnchor && body.id === startAnchor.id;
+      const isDest = destAnchor && body.id === destAnchor.id;
+      if (!isStart && !isDest) {
+        // Never inflate comfortR beyond the start/end body's own distance to this obstacle
+        // (e.g., Mercury near the Sun, Io near Jupiter, or Enceladus near Saturn's rings).
+        const minEndpointDist = Math.min(
+          dist64(startPos64, body.position64),
+          dist64(endPos64, body.position64)
+        );
+        return Math.max(
+          getTransitBodyRadius(body),
+          Math.min(getArcComfortRadius(body), minEndpointDist * 0.85)
+        );
       }
-      return radial;
+      return this._clearanceRadiusForFlight(
+        body,
+        t,
+        startAnchor,
+        destAnchor,
+        startDist,
+        destDist
+      );
     };
 
-    // Iteratively project violating waypoints & segments outside every body, smoothing between passes
-    for (let pass = 0; pass < totalPasses; pass++) {
-      // 1. Interior waypoint clearance
-      for (let i = 1; i < segCount; i++) {
-        const t = i / segCount;
-        for (const body of bodies) {
-          const safeR = this._clearanceRadiusForFlight(
-            body,
-            t,
-            startAnchor,
-            destAnchor,
-            startDist,
-            destDist
-          );
-          if (safeR <= 0) continue;
-          const offset = sub64(pts[i], body.position64);
-          const d = len64(offset);
-          if (d < safeR) {
-            const esc = pickEscapeDir(offset, safeR);
-            pts[i] = add64(body.position64, scale64(esc, safeR * 1.05));
-          }
-        }
+    // Only wrap departure/arrival tangents around startAnchor/destAnchor when the direct chord
+    // actually passes close to the anchor (avoids hairpin loops when a moon sits between camera & planet!).
+    const startBlockR =
+      startAnchor.radius > 0
+        ? startAnchor.type === 'star'
+          ? startAnchor.radius * 2.2
+          : startAnchor.rings
+          ? startAnchor.radius * (startAnchor.rings.outerScale + 0.25)
+          : startAnchor.radius * 1.55
+        : 0;
+    const destBlockR =
+      destAnchor.radius > 0
+        ? destAnchor.type === 'star'
+          ? destAnchor.radius * 2.2
+          : destAnchor.rings
+          ? destAnchor.radius * (destAnchor.rings.outerScale + 0.25)
+          : destAnchor.radius * 1.55
+        : 0;
+
+    const startChordClosest =
+      startBlockR > 0
+        ? closestPointOnSegment64(startPos64, endPos64, startAnchor.position64)
+        : null;
+    const startBlocked =
+      startChordClosest !== null &&
+      startChordClosest.t > 0.01 &&
+      dist64(startChordClosest.point, startAnchor.position64) < startBlockR;
+
+    const destChordClosest =
+      destBlockR > 0
+        ? closestPointOnSegment64(startPos64, endPos64, destAnchor.position64)
+        : null;
+    const destBlocked =
+      destChordClosest !== null &&
+      destChordClosest.t < 0.99 &&
+      dist64(destChordClosest.point, destAnchor.position64) < destBlockR;
+
+    const buildInitialControlPoints = (candDir) => {
+      const baseBow = chord * 0.11;
+
+      let p1;
+      if (startBlocked) {
+        // Direct line cuts through startAnchor: swing smoothly around its limb on candDir's side
+        const startClear = Math.max(startBlockR * 1.25, Math.min(startDist * 1.15, startBlockR * 1.6), chord * 0.22);
+        const wrapDir = normalize64(
+          add64(
+            add64(scale64(startOutward, 0.45), scale64(candDir, 0.85)),
+            scale64(chordDir, 0.24)
+          )
+        );
+        p1 = add64(startAnchor.position64, scale64(wrapDir, startClear));
+      } else {
+        p1 = add64(
+          add64(startPos64, scale64(chordDir, chord * 0.3)),
+          scale64(candDir, baseBow)
+        );
       }
 
-      // 2. Segment-chord clearance (catches small bodies between adjacent waypoints)
-      for (let i = 0; i < segCount; i++) {
-        const tMid = (i + 0.5) / segCount;
-        for (const body of bodies) {
-          const safeR = this._clearanceRadiusForFlight(
-            body,
-            tMid,
-            startAnchor,
-            destAnchor,
-            startDist,
-            destDist
-          );
-          if (safeR <= 0) continue;
-          const { point: closest } = closestPointOnSegment64(pts[i], pts[i + 1], body.position64);
-          const offset = sub64(closest, body.position64);
-          const d = len64(offset);
-          if (d < safeR) {
-            const esc = pickEscapeDir(offset, safeR);
-            const push = scale64(esc, safeR * 1.06 - d);
-            if (i > 0 && i + 1 < segCount) {
-              pts[i] = add64(pts[i], push);
-              pts[i + 1] = add64(pts[i + 1], push);
-            } else if (i === 0) {
-              pts[1] = add64(pts[1], scale64(push, 1.35));
-            } else {
-              pts[segCount - 1] = add64(pts[segCount - 1], scale64(push, 1.35));
+      let p2;
+      if (destBlocked) {
+        // Direct line cuts through destAnchor: swing smoothly around its limb on candDir's side
+        const destClear = Math.max(destBlockR * 1.25, Math.min(destDist * 1.15, destBlockR * 1.6), chord * 0.22);
+        const wrapDir = normalize64(
+          add64(
+            add64(scale64(endOutward, 0.45), scale64(candDir, 0.85)),
+            scale64(negChordDir, 0.24)
+          )
+        );
+        p2 = add64(destAnchor.position64, scale64(wrapDir, destClear));
+      } else {
+        p2 = add64(
+          add64(endPos64, scale64(negChordDir, chord * 0.3)),
+          scale64(candDir, baseBow)
+        );
+      }
+
+      return { p1, p2 };
+    };
+
+    let bestCandidate = null;
+
+    for (const candDir of candidates) {
+      let { p1, p2 } = buildInitialControlPoints(candDir);
+
+      // Iteratively bow P1 & P2 smoothly along candDir until the global Bezier clears every body
+      for (let iter = 0; iter < 18; iter++) {
+        let maxShift = 0;
+        let hitT = 0.5;
+        let prevPt = startPos64;
+
+        for (let k = 1; k <= segCount; k++) {
+          const tEnd = k / segCount;
+          const curPt = k === segCount ? endPos64 : cubicBezier64(startPos64, p1, p2, endPos64, tEnd);
+
+          for (const body of bodies) {
+            const { point: closest, t: segT } = closestPointOnSegment64(
+              prevPt,
+              curPt,
+              body.position64
+            );
+            const tHit = (k - 1 + segT) / segCount;
+            const clearR = getClearanceForBow(body, tHit);
+            if (clearR <= 0) continue;
+
+            const off = sub64(closest, body.position64);
+            const d = len64(off);
+            if (d < clearR) {
+              // Exact analytical shift along +candDir that clears the sphere of radius clearR * 1.04
+              const proj = dot64(off, candDir);
+              const perpSq = Math.max(0, dot64(off, off) - proj * proj);
+              const targetR = clearR * 1.04;
+              const s = -proj + Math.sqrt(Math.max(0, targetR * targetR - perpSq));
+              if (s > maxShift) {
+                maxShift = s;
+                hitT = clamp(tHit, 0.08, 0.92);
+              }
+            }
+          }
+          prevPt = curPt;
+        }
+
+        if (maxShift <= 1) break;
+
+        // Distribute the global bow smoothly across P1 and P2 using Bernstein weights
+        // blended toward symmetric lifting so the entire flight forms one sweeping C2 arc
+        const w1 = 3 * (1 - hitT) * (1 - hitT) * hitT;
+        const w2 = 3 * (1 - hitT) * hitT * hitT;
+        const wSum = Math.max(0.14, w1 + w2);
+        const wNormSq = Math.max(0.12, w1 * w1 + w2 * w2);
+
+        const eqShift = maxShift / wSum;
+        const dp1 = 0.58 * eqShift + 0.42 * ((maxShift * w1) / wNormSq);
+        const dp2 = 0.58 * eqShift + 0.42 * ((maxShift * w2) / wNormSq);
+        p1 = add64(p1, scale64(candDir, dp1));
+        p2 = add64(p2, scale64(candDir, dp2));
+      }
+
+      // Measure total arc length, hard violations (if any), and alignment with natural departure/arrival side
+      const pts = new Array(segCount + 1);
+      let arcLen = 0;
+      let hardPenalty = 0;
+      for (let i = 0; i <= segCount; i++) {
+        pts[i] = i === 0 ? startPos64 : i === segCount ? endPos64 : cubicBezier64(startPos64, p1, p2, endPos64, i / segCount);
+        if (i > 0) {
+          arcLen += dist64(pts[i - 1], pts[i]);
+          const tMid = (i - 0.5) / segCount;
+          for (const body of bodies) {
+            const safeR = this._clearanceRadiusForFlight(
+              body,
+              tMid,
+              startAnchor,
+              destAnchor,
+              startDist,
+              destDist
+            );
+            if (safeR <= 0) continue;
+            const { point: closest } = closestPointOnSegment64(pts[i - 1], pts[i], body.position64);
+            const d = dist64(closest, body.position64);
+            if (d < safeR) {
+              hardPenalty += (safeR - d) * 20;
             }
           }
         }
       }
 
-      // 3. Gentle Laplacian curve smoothing on early passes so detours form silky cinematic arcs
-      if (pass < smoothPasses) {
-        const nextPts = pts.slice();
-        for (let i = 1; i < segCount; i++) {
-          const a = pts[i - 1];
-          const b = pts[i];
-          const c = pts[i + 1];
-          nextPts[i] = {
-            x: 0.22 * a.x + 0.56 * b.x + 0.22 * c.x,
-            y: 0.22 * a.y + 0.56 * b.y + 0.22 * c.y,
-            z: 0.22 * a.z + 0.56 * b.z + 0.22 * c.z,
-          };
-        }
-        for (let i = 1; i < segCount; i++) {
-          pts[i] = nextPts[i];
-        }
+      const sideBonus = (dot64(startOutward, candDir) + dot64(endOutward, candDir)) * chord * 0.04;
+      const inPlaneBonus = Math.abs(candDir.y) < 0.4 ? chord * 0.015 : 0;
+      const score = arcLen + hardPenalty - sideBonus - inPlaneBonus;
+
+      if (!bestCandidate || score < bestCandidate.score) {
+        bestCandidate = { score, p1, p2, pts, candDir, arcLen, hardPenalty };
       }
     }
 
-    return { waypoints: pts, fallbackEscapeDir };
+    const { p1, p2, pts, candDir, arcLen, hardPenalty } = bestCandidate;
+    const fallbackEscapeDir = candDir;
+    let usedFallback = false;
+
+    // Secondary safety net ONLY if a rare multi-body sandwich still touched a hard keep-out radius:
+    // apply broad Gaussian-bell deflections (never sharp single-point jogs!) across neighboring waypoints.
+    if (hardPenalty > 0) {
+      usedFallback = true;
+      const sigma = 7.5;
+      const pickEscapeDir = (fromCenter, safeR) => {
+        const d = len64(fromCenter);
+        if (d <= safeR * 0.12) return fallbackEscapeDir;
+        const radial = scale64(fromCenter, 1 / d);
+        if (d < safeR * 0.45) {
+          const w = (d - safeR * 0.12) / (safeR * 0.33);
+          return normalize64(add64(scale64(fallbackEscapeDir, 1 - w), scale64(radial, w)));
+        }
+        return radial;
+      };
+
+      for (let pass = 0; pass < 8; pass++) {
+        let violated = false;
+        for (let i = 0; i < segCount; i++) {
+          const tMid = (i + 0.5) / segCount;
+          for (const body of bodies) {
+            const safeR = this._clearanceRadiusForFlight(
+              body,
+              tMid,
+              startAnchor,
+              destAnchor,
+              startDist,
+              destDist
+            );
+            if (safeR <= 0) continue;
+            const { point: closest, t: segT } = closestPointOnSegment64(
+              pts[i],
+              pts[i + 1],
+              body.position64
+            );
+            const offset = sub64(closest, body.position64);
+            const d = len64(offset);
+            if (d < safeR) {
+              violated = true;
+              const esc = pickEscapeDir(offset, safeR);
+              const needed = safeR * 1.06 - d;
+              const centerIdx = i + segT;
+              for (let j = 1; j < segCount; j++) {
+                const distIdx = j - centerIdx;
+                const bell = Math.exp(-(distIdx * distIdx) / (2 * sigma * sigma));
+                if (bell < 0.01) continue;
+                const endTaper = Math.sin((j / segCount) * Math.PI);
+                const weight = pass >= 6 && Math.abs(distIdx) <= 1.1 ? 1.0 : bell * Math.min(1, endTaper * 2.4);
+                pts[j] = add64(pts[j], scale64(esc, needed * weight));
+              }
+            }
+          }
+        }
+        if (!violated) break;
+      }
+    }
+
+    return {
+      waypoints: pts,
+      bezierP1: p1,
+      bezierP2: p2,
+      usedFallback,
+      arcLen,
+      fallbackEscapeDir,
+    };
   }
 
   /**
@@ -1003,11 +1168,13 @@ export class FlightController {
 
     let duration;
     let waypoints = null;
+    let bezierP1 = null;
+    let bezierP2 = null;
+    let usedFallback = false;
     let fallbackEscapeDir = ECLIPTIC_UP_64;
     let sphericalArc = null;
 
     if (isInterplanetary) {
-      const chord = dist64(startPos64, initialEndPos64);
       const built = this._buildCollisionFreeWaypoints(
         startPos64,
         initialEndPos64,
@@ -1017,8 +1184,11 @@ export class FlightController {
         destDistFromDest
       );
       waypoints = built.waypoints;
+      bezierP1 = built.bezierP1;
+      bezierP2 = built.bezierP2;
+      usedFallback = built.usedFallback;
       fallbackEscapeDir = built.fallbackEscapeDir;
-      duration = clamp(2.3 + Math.log10(Math.max(1, chord / 12_000_000)) * 0.95, 2.4, 5.0);
+      duration = clamp(2.3 + Math.log10(Math.max(1, built.arcLen / 12_000_000)) * 0.95, 2.4, 5.2);
     } else if (isSystemHop) {
       // Exact spherical great-circle arc around the Sun (never cuts through inner system/Sun!)
       const rStart = len64(startPos64);
@@ -1068,6 +1238,9 @@ export class FlightController {
       initialEndPos64,
       startPos64,
       waypoints,
+      bezierP1,
+      bezierP2,
+      usedFallback,
       fallbackEscapeDir,
       sphericalArc,
       startQuat,
@@ -1114,7 +1287,10 @@ export class FlightController {
       const startDelta = sub64(f.startAnchor.position64, f.initialStartAnchorPos64);
       const destDelta = sub64(liveDestPose.worldPos64, f.initialEndPos64);
 
-      const basePos = sampleCatmullRom64(f.waypoints, u);
+      const basePos =
+        !f.usedFallback && f.bezierP1 && f.bezierP2
+          ? cubicBezier64(f.startPos64, f.bezierP1, f.bezierP2, f.initialEndPos64, u)
+          : sampleCatmullRom64(f.waypoints, u);
       const candidatePos = add64(
         add64(basePos, scale64(startDelta, 1 - u)),
         scale64(destDelta, u)
