@@ -4,15 +4,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"io/fs"
-	"mime"
 	"net/http"
 	"path"
 	"strings"
 )
-
-func init() {
-	_ = mime.AddExtensionType(".wasm", "application/wasm")
-}
 
 // BuildInfo holds optional build metadata reported by GET /api/health.
 type BuildInfo struct {

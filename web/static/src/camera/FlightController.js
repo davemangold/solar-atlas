@@ -228,11 +228,7 @@ function getHardBodyRadius(body) {
     // Sculpted irregular comet lobes (Halley peanut / 67P bilobed) extend up to ~1.60 * radius
     return body.radius * 1.68;
   }
-  const clearance = Math.min(
-    body.minAltitude ? body.minAltitude * 0.5 : 1600,
-    1600,
-    Math.max(120, body.radius * 0.14)
-  );
+  const clearance = Math.min(1600, Math.max(180, body.radius * 0.14));
   return body.radius + clearance;
 }
 
@@ -412,7 +408,7 @@ export class FlightController {
           wrapLonDeg((this.desiredLonRad + dEast * lonScale) * RAD2DEG) * DEG2RAD;
       } else {
         const body = this.hooks.getActiveBody();
-        const altRatio = clamp(this.range / body.radius, 0.00004, 2.2);
+        const altRatio = clamp(this.range / body.radius, 0.0012, 2.2);
         const angularScale =
           (0.0024 * Math.min(altRatio, 1.4)) /
           Math.max(0.25, Math.cos(this.desiredLatRad * 0.85));
@@ -1101,7 +1097,7 @@ export class FlightController {
     const minClearance =
       anchor.type === 'star'
         ? this._getMinAltitude(anchor) * 0.85
-        : Math.min(this._getMinAltitude(anchor) * 0.5, 1600, Math.max(120, anchor.radius * 0.14));
+        : Math.min(1600, Math.max(180, anchor.radius * 0.14));
     const minRadius = Math.max(
       anchor.radius + camGroundElev + minClearance,
       anchor.type === 'comet' ? anchor.radius * 1.68 : 0

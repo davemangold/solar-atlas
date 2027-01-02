@@ -18,9 +18,8 @@ A single-binary Go + Three.js (standard JavaScript) web application featuring se
    - **Dynamic Comets (`CometRenderer.js`):** Sculpted irregular 3D nuclei (**1P/Halley**, bilobed Rosetta **67P/C–G**, rugged **C/1995 O1 Hale–Bopp**) with insolation-scaled glowing comae, strictly anti-sunward cyan ion tails, and orbital-velocity-swept golden dust tails.
    - **Pass 1 (`SpaceScene`) -> Clear Depth -> Pass 2 (`LocalScene`):** Floating-origin wide-field Solar System (`160M km` far clip) seamlessly transitioning into tight-clipping high-res local globes, rings, or comet nuclei.
 
-4. **Spherical Quadtree Terrain, Streaming 3D City Buildings & Real Planetary Data (`web/static/src/terrain/`, `web/static/assets/`)**
-   - Supports live **Web Mercator (`EPSG:3857`, up to `z17` on Earth)** tiles, live **NASA Solar System Treks Equirectangular (`EPSG:4326`)** WMTS tiles, and embedded 2:1 global maps sliced on demand, with Float64-derived RTC tile meshes and proportional edge skirts.
-   - **Open Streaming 3D City Data (Tokyo 23 Wards):** `City3DTilesLayer.js` lazily streams official **MLIT Project PLATEAU** (2025 textured LOD2 OGC 3D Tiles, Draco-compressed `.b3dm` with 3-tier adaptive decode-time WebP downscaling, `140 MB` / `68`-tile GPU budget, and deterministic `ImageBitmap` disposal) directly onto Earth's globe with Float64 WGS84-to-spherical ENU alignment, `250 m` street-level zoom, four Tokyo landmarks (*Shinjuku*, *Shibuya*, *Tokyo Tower*, *Tokyo Skytree*), and a **3D Buildings** HUD toggle.
+4. **Spherical Quadtree Terrain & Real Planetary Data (`web/static/src/terrain/`, `web/static/assets/`)**
+   - Supports live **Web Mercator (`EPSG:3857`)** tiles, live **NASA Solar System Treks Equirectangular (`EPSG:4326`)** WMTS tiles, and embedded 2:1 global maps sliced on demand, with RTC tile meshes and proportional edge skirts.
    - **3D Terrain DEMs (8 worlds):** Earth (live AWS Terrarium tiles) plus 7 embedded global NASA PDS / USGS Terrarium DEMs: **Mercury** (MESSENGER), **Venus** (Magellan), **Moon** (LRO LOLA), **Mars** (MGS MOLA), **Phobos** (ESA/USGS HRSC), **Ceres** (Dawn HAMO), and **Pluto** (New Horizons).
    - **True Surface Imagery (21 solid/gaseous worlds):** Live NASA Trek mosaics for Mercury, Venus, Moon, Mars, Phobos, Ceres, Io, Europa, Ganymede, Enceladus, Titan, and Iapetus; ESRI / Sentinel-2 for Earth; embedded NASA/JPL/USGS & Solar System Scope (CC BY 4.0) global maps for Venus clouds, Ceres, Jupiter, Callisto, Saturn + rings, Uranus, Titania, Neptune, Triton, and Pluto.
 
@@ -29,7 +28,7 @@ A single-binary Go + Three.js (standard JavaScript) web application featuring se
 
 ## Quick Start
 
-Three.js r172 (`three.module.min.js`, `GLTFLoader.js`, `DRACOLoader.js`, and the Draco WASM decoder) is vendored locally under `web/static/vendor/`, so no Node/npm install or frontend bundler is required. Build and run the single-binary Go server:
+Three.js r172 is vendored locally under `web/static/vendor/`, so no Node/npm install or frontend bundler is required. Build and run the single-binary Go server:
 
 ```bash
 # Run vet & tests
@@ -67,7 +66,6 @@ CLI flags:
 ## Data Sources & Attribution
 
 - Imagery & DEMs from **NASA Solar System Treks**, **USGS Astrogeology Science Center**, **NASA PDS / JPL**, **ESA Mars Express & Rosetta**, **ESRI World Imagery**, **EOX Sentinel-2 Cloudless**, and **AWS Terrain Tiles**.
-- **Tokyo 23 Wards** 3D textured city buildings streamed from **MLIT Project PLATEAU** (2025 LOD2 OGC 3D Tiles), licensed under **CC BY 4.0** (https://www.mlit.go.jp/plateau/).
 - Embedded Venus cloud, Saturn, Saturn rings, Uranus, and Neptune maps include textures by **Solar System Scope** licensed under **CC BY 4.0** (https://www.solarsystemscope.com/textures/).
 
 ## Documentation
