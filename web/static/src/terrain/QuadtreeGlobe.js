@@ -222,6 +222,14 @@ export class QuadtreeGlobe {
     }
   }
 
+  /** Immediately release all cached 3D city tiles (e.g., on WebGL context loss). */
+  purgeCityLayer() {
+    if (this.cityLayer) {
+      this.cityLayer.purge();
+      this.visibleCityTileCount = 0;
+    }
+  }
+
   /**
    * Switch active surface imagery layer cleanly.
    * Existing meshes keep rendering until updated textures arrive; we invalidate non-root

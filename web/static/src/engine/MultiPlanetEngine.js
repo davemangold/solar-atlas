@@ -68,6 +68,12 @@ export class MultiPlanetEngine {
     this.renderer.toneMappingExposure = 1.04;
     container.appendChild(this.renderer.domElement);
 
+    // Defensive guard against GPU memory pressure / WebGL context loss
+    this.renderer.domElement.addEventListener('webglcontextlost', (e) => {
+      e.preventDefault();
+      this.purge3DBuildings();
+    });
+
     // Pass 1: Floating-origin heliocentric Space Scene
     this.spaceScene = new SpaceScene();
 
@@ -346,6 +352,15 @@ export class MultiPlanetEngine {
   has3DBuildings(bodyId) {
     const globe = this.globes.get(bodyId);
     return Boolean(globe && globe.cityLayer);
+  }
+
+  /** Immediately free all cached 3D city meshes/textures across all bodies. */
+  purge3DBuildings() {
+    for (const globe of this.globes.values()) {
+      if (typeof globe.purgeCityLayer === 'function') {
+        globe.purgeCityLayer();
+      }
+    }
   }
 
   /** Toggle surface mesh wireframe overlay. */

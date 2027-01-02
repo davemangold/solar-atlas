@@ -12,8 +12,8 @@ export const CITY_3D_DATASETS = {
       name: 'Tokyo 23 Wards (Project PLATEAU)',
       attribution: 'MLIT Project PLATEAU (CC BY 4.0)',
       geoidOffsetMeters: 36.7,
-      activationDistMeters: 70_000,
-      wardActivationDistMeters: 32_000,
+      activationDistMeters: 28_000,
+      wardActivationDistMeters: 6_500,
       region: [2.4358344, 0.6200006, 2.4420219, 0.6251332, 24.91, 671.87],
       wards: [
         { code: '13101', name: 'Chiyoda', url: 'https://assets.cms.plateau.reearth.io/assets/28/07d0a1-b6be-46ef-bd87-4f0683b5ef6e/13101_chiyoda-ku_pref_2025_citygml_1_op_bldg_3dtiles_13101_chiyoda-ku_lod2/tileset.json', region: [2.4387515, 0.6225417, 2.4396695, 0.6231729, 35.35, 252.18] },
