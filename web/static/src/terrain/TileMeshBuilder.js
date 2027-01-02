@@ -108,7 +108,7 @@ export function buildTileGeometry(body, bounds, elevations, exaggeration, segmen
   const positions = new Float32Array(totalVerts * 3);
   const normals = new Float32Array(totalVerts * 3);
   const uvs = new Float32Array(totalVerts * 2);
-  const unitDirs = new Float32Array(mainVertCount * 3);
+  const unitDirs = new Float64Array(mainVertCount * 3);
 
   const isEq = body.projection === 'equirectangular';
   const skirtDepth = Math.max(bounds.arcLength * 0.045, Math.min(2500, body.radius * 0.015));

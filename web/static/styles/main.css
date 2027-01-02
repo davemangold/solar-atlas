@@ -386,8 +386,9 @@ body {
 
 .toggle-row {
   display: flex;
+  flex-wrap: wrap;
   justify-content: space-between;
-  gap: 8px;
+  gap: 7px 8px;
   padding-top: 2px;
 }
 
@@ -398,6 +399,11 @@ body {
   font-size: 11px;
   color: var(--text-muted);
   cursor: pointer;
+}
+
+.checkbox-label.disabled {
+  opacity: 0.42;
+  pointer-events: none;
 }
 
 .checkbox-label input {

@@ -333,6 +333,21 @@ export class MultiPlanetEngine {
     this.setOrbitsVisible(visible);
   }
 
+  /** Toggle streaming 3D city buildings overlay on supported planets (e.g., Earth / Tokyo). */
+  setBuildingsVisible(visible) {
+    for (const globe of this.globes.values()) {
+      if (typeof globe.setBuildingsVisible === 'function') {
+        globe.setBuildingsVisible(visible);
+      }
+    }
+  }
+
+  /** Return true if `bodyId` has a streaming 3D city buildings layer attached. */
+  has3DBuildings(bodyId) {
+    const globe = this.globes.get(bodyId);
+    return Boolean(globe && globe.cityLayer);
+  }
+
   /** Toggle surface mesh wireframe overlay. */
   setWireframe(enabled) {
     this.spaceScene.setSunWireframe(enabled);
@@ -459,7 +474,7 @@ export class MultiPlanetEngine {
       const camDist = Math.hypot(localCamPos64.x, localCamPos64.y, localCamPos64.z);
       const altitude = Math.max(10, camDist - activeBody.radius);
 
-      const near = Math.max(5, Math.min(altitude * 0.06, activeBody.radius * 0.45));
+      const near = Math.max(5, Math.min(altitude * 0.035, activeBody.radius * 0.45));
       const horizonDist = Math.sqrt(
         Math.max(0, camDist * camDist - activeBody.radius * activeBody.radius)
       );
@@ -530,6 +545,7 @@ export class MultiPlanetEngine {
         altitudeMeters: snap.altitudeMeters,
         isFlying: snap.isFlying,
         visibleTiles: localReadyToShow ? activeGlobe.visibleTileCount : 0,
+        cityTiles: localReadyToShow ? activeGlobe.visibleCityTileCount || 0 : 0,
         maxZoom: localReadyToShow ? activeGlobe.maxVisibleZoom : 0,
         localReady: localReadyToShow,
         simPlaying: this.simPlaying,

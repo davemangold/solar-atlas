@@ -52,6 +52,10 @@ export class HudController {
     this.wireframeToggle = /** @type {HTMLInputElement} */ (
       document.getElementById('wireframe-toggle')
     );
+    this.buildingsToggleLabel = document.getElementById('buildings-toggle-label');
+    this.buildingsToggle = /** @type {HTMLInputElement} */ (
+      document.getElementById('buildings-toggle')
+    );
 
     this.playToggle = /** @type {HTMLButtonElement} */ (document.getElementById('play-toggle'));
     this.playIcon = document.getElementById('play-icon');
@@ -343,6 +347,8 @@ export class HudController {
       this._renderSatelliteBar('', [], null);
       if (this.exaggerationGroup) this.exaggerationGroup.classList.add('disabled');
       this.exaggerationSlider.disabled = true;
+      if (this.buildingsToggleLabel) this.buildingsToggleLabel.classList.add('disabled');
+      if (this.buildingsToggle) this.buildingsToggle.disabled = true;
       if (this.layerGroup) this.layerGroup.classList.add('disabled');
       this.layerSelect.disabled = true;
       if (this.layerLabel) this.layerLabel.textContent = 'Surface Layer';
@@ -379,11 +385,19 @@ export class HudController {
 
     const globe = this.engine.getActiveGlobe();
     const hasDem = Boolean(body.dem);
+    const has3DBuildings = this.engine.has3DBuildings(body.id);
 
     if (this.exaggerationGroup) {
       this.exaggerationGroup.classList.toggle('disabled', !hasDem);
     }
     this.exaggerationSlider.disabled = !hasDem;
+
+    if (this.buildingsToggleLabel) {
+      this.buildingsToggleLabel.classList.toggle('disabled', !has3DBuildings);
+    }
+    if (this.buildingsToggle) {
+      this.buildingsToggle.disabled = !has3DBuildings;
+    }
 
     if (this.layerGroup) {
       this.layerGroup.classList.remove('disabled');
@@ -468,6 +482,12 @@ export class HudController {
     this.wireframeToggle.addEventListener('change', () => {
       this.engine.setWireframe(this.wireframeToggle.checked);
     });
+
+    if (this.buildingsToggle) {
+      this.buildingsToggle.addEventListener('change', () => {
+        this.engine.setBuildingsVisible(this.buildingsToggle.checked);
+      });
+    }
 
     // Physics Play / Pause & logarithmic 0.01x .. 100x speed controls
     this.playToggle.addEventListener('click', () => {
@@ -570,8 +590,11 @@ export class HudController {
     } else if (tel.bodyType === 'comet') {
       this.telTiles.textContent = tel.localReady ? 'COMET NUCLEUS' : 'COMET COMA';
     } else {
+      const citySuffix = tel.cityTiles > 0 ? ` · 3D ${tel.cityTiles}` : '';
       this.telTiles.textContent =
-        tel.visibleTiles > 0 ? `TILES ${tel.visibleTiles} (z${tel.maxZoom})` : 'SPACE PROXY';
+        tel.visibleTiles > 0
+          ? `TILES ${tel.visibleTiles} (z${tel.maxZoom})${citySuffix}`
+          : 'SPACE PROXY';
     }
     this.telFps.textContent = `${tel.fps} FPS`;
 

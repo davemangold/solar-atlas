@@ -354,6 +354,7 @@ export const BODIES = [
     name: 'Earth',
     swatch: '#4da6ff',
     radius: SOLAR_SYSTEM_SLOTS.earth.radius,
+    minAltitude: 250,
     localPassRadiusFactor: 5.2,
     position64: { x: 0, y: 0, z: 0 },
     orbit: {
@@ -376,7 +377,7 @@ export const BODIES = [
     orbitVisual: { color: '#4da6ff', opacity: 0.42 },
     projection: 'mercator',
     rootZoom: 1,
-    maxZoom: 14,
+    maxZoom: 17,
     proxyZoom: 1,
     fallbackColor: '#163d61',
     atmosphere: { color: '#5ab6ff', intensity: 1.05, power: 2.1, scale: 1.052 },
@@ -389,7 +390,7 @@ export const BODIES = [
         label: 'World Imagery (ESRI)',
         url: (z, x, y) =>
           `https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/${z}/${y}/${x}`,
-        maxZoom: 14,
+        maxZoom: 17,
       },
       {
         id: 'eox-s2',
@@ -409,6 +410,10 @@ export const BODIES = [
       maxElevation: 8850,
     },
     landmarks: [
+      { name: 'Tokyo (Shinjuku)', lat: 35.6896, lon: 139.6917, altitude: 1_100, tiltDeg: 58, headingDeg: 55 },
+      { name: 'Tokyo (Shibuya)', lat: 35.6595, lon: 139.7004, altitude: 900, tiltDeg: 58, headingDeg: 25 },
+      { name: 'Tokyo Tower', lat: 35.6586, lon: 139.7454, altitude: 950, tiltDeg: 60, headingDeg: 35 },
+      { name: 'Tokyo Skytree', lat: 35.7101, lon: 139.8107, altitude: 1_200, tiltDeg: 58, headingDeg: 235 },
       { name: 'Grand Canyon', lat: 36.107, lon: -112.113, altitude: 42_000, tiltDeg: 60, headingDeg: 45 },
       { name: 'Swiss Alps', lat: 45.976, lon: 7.658, altitude: 52_000, tiltDeg: 62, headingDeg: 20 },
       { name: 'Himalayas', lat: 27.988, lon: 86.925, altitude: 72_000, tiltDeg: 62, headingDeg: 28 },

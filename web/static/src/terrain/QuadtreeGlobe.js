@@ -1,7 +1,9 @@
 import * as THREE from 'three';
+import { CITY_3D_DATASETS } from '../config/cities.js';
 import { sampleElevationGrid } from '../math/elevation.js';
 import { createAtmosphereMesh } from '../engine/Atmosphere.js';
 import { createPlanetaryRingMesh } from '../engine/RingRenderer.js';
+import { City3DTilesLayer } from './City3DTilesLayer.js';
 import {
   buildTileGeometry,
   computeTileBounds,
@@ -97,6 +99,15 @@ export class QuadtreeGlobe {
     if (this.ringMesh) {
       this.group.add(this.ringMesh);
     }
+
+    const cityDatasets = CITY_3D_DATASETS[body.id];
+    this.cityLayer = cityDatasets
+      ? new City3DTilesLayer(body, cityDatasets, (lat, lon) => this.sampleBaseElevation(lat, lon))
+      : null;
+    if (this.cityLayer) {
+      this.group.add(this.cityLayer.group);
+    }
+
     this._sunDirWorld = sunDir.clone().normalize();
     this._sunDirLocal = sunDir.clone().normalize();
 
@@ -106,6 +117,7 @@ export class QuadtreeGlobe {
     this.loadedNodes = new Set();
 
     this.visibleTileCount = 0;
+    this.visibleCityTileCount = 0;
     this.maxVisibleZoom = body.rootZoom;
 
     this._frustum = new THREE.Frustum();
@@ -185,6 +197,9 @@ export class QuadtreeGlobe {
         updateTileGeometryDisplacement(node.mesh.geometry, node.meshData, value);
       }
     }
+    if (this.cityLayer) {
+      this.cityLayer.setExaggeration(value);
+    }
   }
 
   /** @param {boolean} enabled */
@@ -194,6 +209,16 @@ export class QuadtreeGlobe {
       if (node.mesh) {
         /** @type {THREE.MeshLambertMaterial} */ (node.mesh.material).wireframe = enabled;
       }
+    }
+    if (this.cityLayer) {
+      this.cityLayer.setWireframe(enabled);
+    }
+  }
+
+  /** @param {boolean} visible */
+  setBuildingsVisible(visible) {
+    if (this.cityLayer) {
+      this.cityLayer.setEnabled(visible);
     }
   }
 
@@ -216,14 +241,13 @@ export class QuadtreeGlobe {
   }
 
   /**
-   * Sample approximate terrain elevation (meters * exaggeration) at a geodetic point
-   * from the deepest loaded quadtree tile so the camera never clips into mountains.
+   * Sample un-exaggerated terrain elevation (meters) at a geodetic point from the deepest loaded tile.
    *
    * @param {number} latRad
    * @param {number} lonRad
    * @returns {number}
    */
-  sampleDisplacedElevation(latRad, lonRad) {
+  sampleBaseElevation(latRad, lonRad) {
     let best = null;
     const findDeepest = (nodes) => {
       for (const n of nodes) {
@@ -248,7 +272,19 @@ export class QuadtreeGlobe {
     const fy = Math.max(0, Math.min(1, (b.latMax - latRad) / (b.latMax - b.latMin || 1)));
     const ix = Math.min(seg, Math.round(fx * seg));
     const iy = Math.min(seg, Math.round(fy * seg));
-    return best.meshData.elevations[iy * (seg + 1) + ix] * this.exaggeration;
+    return best.meshData.elevations[iy * (seg + 1) + ix];
+  }
+
+  /**
+   * Sample approximate terrain elevation (meters * exaggeration) at a geodetic point
+   * from the deepest loaded quadtree tile so the camera never clips into mountains.
+   *
+   * @param {number} latRad
+   * @param {number} lonRad
+   * @returns {number}
+   */
+  sampleDisplacedElevation(latRad, lonRad) {
+    return this.sampleBaseElevation(latRad, lonRad) * this.exaggeration;
   }
 
   /**
@@ -383,6 +419,12 @@ export class QuadtreeGlobe {
 
     for (const root of this.roots) {
       walk(root);
+    }
+
+    // Update optional streaming 3D city buildings layer (e.g., Tokyo Project PLATEAU on Earth)
+    if (this.cityLayer) {
+      this.cityLayer.update(camPos, this._frustum, viewportHeight, tanHalfFov, frameCount);
+      this.visibleCityTileCount = this.cityLayer.visibleTileCount;
     }
 
     // Periodic LRU cache trimming of deep off-screen tiles (never evicts root tiles)
