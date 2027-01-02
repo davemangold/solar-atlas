@@ -66,8 +66,9 @@ Planetary, dwarf-world, lunar, and comet radii are **true-to-life in meters** so
 
 - **Planetary Rings (`RingRenderer.js`)**: Shared across Pass 1 proxies and Pass 2 `QuadtreeGlobe` scenes. Renders radial-UV equatorial ring disks using either an embedded RGBA Cassini ring profile (`saturn_ring_alpha.png`) or multi-band procedural icy rings (Uranus & Neptune), with analytical planet-shadow umbra casting in planet-local normalized space and ACES tone-mapped sRGB output.
 - **Comets (`CometRenderer.js`)**:
-  - **Pass 1 (`createCometSpaceVisuals`)**: Pickable irregular nucleus + luminous radial coma sprite + twin crossed-ribbon volumetric tails (strictly anti-sunward cyan plasma ion tail + orbital-velocity-swept golden dust tail) whose length and brilliance scale dynamically with solar proximity (peaking near perihelion).
-  - **Pass 2 (`CometGlobe`)**: High-detail sculpted irregular 3D nucleus (Giotto peanut for 1P/Halley, Rosetta bilobed contact binary for 67P/C–G, rugged active body for Hale–Bopp) spinning inside a local outgassing coma and streaming plumes.
+  - **Pass 1 (`createCometSpaceVisuals`)**: True-scale pickable nucleus + distance-bounded luminous radial coma sprite (matching Pass 2 1:1 at the handoff distance and capping angular diameter `<= 34%` of camera distance so intermediate zoom ranges never whiteout the screen) + twin crossed-ribbon volumetric tails anchored right at the coma core (`headFade = 0.002`) whose width, length, and brilliance expand smoothly from Pass 2's local plumes up to full Solar System scale.
+  - **Pass 2 (`CometGlobe`)**: High-detail sculpted irregular 3D nucleus (Giotto peanut for 1P/Halley, Rosetta bilobed contact binary for 67P/C–G, rugged active body for Hale–Bopp) spinning inside a local outgassing coma and streaming plumes, handing off cleanly beyond `250 km` (`540 km` for Hale–Bopp).
+- **Unified Radiant Sun (`SunRenderer.js`)**: Rendered exclusively through one high-detail rig in Pass 1 (`SpaceScene`) with zero Pass 1 ↔ Pass 2 swap, Early-Z-friendly corona shading (no `discard;`), warm golden-amber coronal palette, 7-read/pixel texture-backed 3D photosphere with compact sunspots, and a starlight halo/diffraction sprite fading smoothly from `0%` (`≤ 2.8 R`) to `94%` (`≥ 8.5 R`).
 
 ## System View (`SYSTEM_VIEW`) & Hierarchical Navigation
 

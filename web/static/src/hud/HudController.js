@@ -566,7 +566,7 @@ export class HudController {
     if (tel.viewMode === 'system') {
       this.telTiles.textContent = tel.simPlaying ? 'ORBITING LIVE' : 'SYSTEM OVERVIEW';
     } else if (tel.bodyType === 'star') {
-      this.telTiles.textContent = tel.localReady ? 'SOLAR PLASMA' : 'SOLAR PROXY';
+      this.telTiles.textContent = 'SOLAR PLASMA';
     } else if (tel.bodyType === 'comet') {
       this.telTiles.textContent = tel.localReady ? 'COMET NUCLEUS' : 'COMET COMA';
     } else {

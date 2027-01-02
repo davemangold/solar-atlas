@@ -317,8 +317,9 @@ export class SpaceScene {
       const scaledRadius = body.radius * SPACE_SCALE;
 
       if (body.type === 'star') {
+        // Unified high-detail Sun rendered exclusively in Pass 1 (zero Pass 1 <-> Pass 2 seam)
         const sunVisuals = createSunVisuals(scaledRadius, {
-          detail: 'proxy',
+          detail: 'local',
           includeHalo: true,
         });
         sunVisuals.photosphere.userData.bodyId = body.id;
@@ -521,11 +522,19 @@ export class SpaceScene {
     }
   }
 
-  /** Switch procedural spectral mode on the Pass 1 Sun proxy. */
+  /** Switch procedural spectral mode on the unified Pass 1 Sun. */
   setSunMode(modeIndex) {
     const sunEntry = this.proxies.get('sun');
     if (sunEntry?.sunVisuals) {
       sunEntry.sunVisuals.setMode(modeIndex);
+    }
+  }
+
+  /** Toggle wireframe overlay on the unified Pass 1 Sun photosphere. */
+  setSunWireframe(enabled) {
+    const sunEntry = this.proxies.get('sun');
+    if (sunEntry?.sunVisuals) {
+      sunEntry.sunVisuals.setWireframe(enabled);
     }
   }
 

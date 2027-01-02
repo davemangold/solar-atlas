@@ -335,6 +335,7 @@ export class MultiPlanetEngine {
 
   /** Toggle surface mesh wireframe overlay. */
   setWireframe(enabled) {
+    this.spaceScene.setSunWireframe(enabled);
     for (const globe of this.globes.values()) {
       globe.setWireframe(enabled);
     }
@@ -478,7 +479,8 @@ export class MultiPlanetEngine {
         activeBody.type === 'comet'
           ? Math.max(activeBody.radius * localPassFactor, 250_000)
           : activeBody.radius * localPassFactor;
-      const useLocalPass = camDist < localPassLimit;
+      // Stars render exclusively via the unified high-detail rig in Pass 1 (SpaceScene)
+      const useLocalPass = activeBody.type !== 'star' && camDist < localPassLimit;
       if (useLocalPass) {
         activeGlobe.update(this.localCamera, viewportHeight, this.frameCount, this.elapsedSec);
       }

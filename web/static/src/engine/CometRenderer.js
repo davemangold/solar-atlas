@@ -137,8 +137,8 @@ const TAIL_FRAG = /* glsl */ `
     float along = vUv.x;
     float across = abs(vUv.y - 0.5) * 2.0;
 
-    // Taper smoothly at coma head, flare along length, fade gracefully to tip
-    float headFade = smoothstep(0.0, 0.06, along);
+    // Taper smoothly right at coma head, flare along length, fade gracefully to tip
+    float headFade = smoothstep(0.0, 0.002, along);
     float lengthFade = pow(1.0 - along, 1.75);
     float widthProfile = exp(-across * across * (3.6 - 1.5 * along));
 
@@ -148,7 +148,10 @@ const TAIL_FRAG = /* glsl */ `
     float streak = 0.72 + 0.28 * (waveA * 0.6 + waveB * 0.4);
 
     float alpha = headFade * lengthFade * widthProfile * streak * uIntensity;
-    if (alpha < 0.003) discard;
+    if (alpha < 0.002) {
+      gl_FragColor = vec4(0.0);
+      return;
+    }
 
     vec3 col = mix(uColorHead, uColorTip, smoothstep(0.0, 0.85, along));
     gl_FragColor = vec4(col * alpha, clamp(alpha, 0.0, 1.0));
@@ -274,22 +277,22 @@ export function createCometSpaceVisuals(body, spaceScale) {
   comaSprite.renderOrder = 4;
   group.add(comaSprite);
 
-  // Twin dynamic tails oriented in world space (un-rotated relative to nucleus spin!)
+  // Twin dynamic tails anchored cleanly at the coma core (narrow headWidth prevents mid-range walls)
   const ionLen = (cfg.ionTailKm || 260000) * 0.001;
   const dustLen = (cfg.dustTailKm || 195000) * 0.001;
 
   const ionTail = createTailPlumeMesh(
     ionLen,
-    comaBaseScale * 0.14,
-    comaBaseScale * 0.72,
+    comaBaseScale * 0.008,
+    comaBaseScale * 0.68,
     cfg.ionColor || '#70dcff',
     '#2a66ff',
     2.8
   );
   const dustTail = createTailPlumeMesh(
     dustLen,
-    comaBaseScale * 0.24,
-    comaBaseScale * 1.45,
+    comaBaseScale * 0.014,
+    comaBaseScale * 1.35,
     cfg.dustColor || '#ffe8b8',
     '#c78c48',
     1.25
@@ -299,6 +302,9 @@ export function createCometSpaceVisuals(body, spaceScale) {
 
   const handoffMeters = Math.max(body.radius * (body.localPassRadiusFactor || 22), 250_000);
   const localComaSpaceScale = body.radius * 8.5 * spaceScale;
+  const minIonLenScale = Math.min(1, (body.radius * 42 * spaceScale) / Math.max(1e-4, ionLen));
+  const minDustLenScale = Math.min(1, (body.radius * 32 * spaceScale) / Math.max(1e-4, dustLen));
+  const minWidthScale = Math.min(1, (body.radius * 11 * spaceScale) / Math.max(1e-4, comaBaseScale * 0.68));
 
   return {
     group,
@@ -307,7 +313,9 @@ export function createCometSpaceVisuals(body, spaceScale) {
     ionTail,
     dustTail,
     /**
-     * Orient tails strictly anti-sunward / trailing orbital velocity and scale by solar proximity.
+     * Orient tails strictly anti-sunward / trailing orbital velocity and scale smoothly by
+     * both solar proximity and camera distance (exact 1:1 continuity at Pass 2 -> Pass 1
+     * handoff, preventing full-screen coma whiteout and keeping tails anchored to the nucleus).
      */
     update(elapsedSec, antiSunDir, antiVelDir, sunDistMeters, camDistMeters) {
       // Solar insolation activity: blazes dramatically at perihelion, softens toward aphelion
@@ -318,16 +326,35 @@ export function createCometSpaceVisuals(body, spaceScale) {
         1.45
       );
 
-      // Smoothly expand from Pass 2 local coma scale at handoff to grand Solar System coma & tails
-      const farMix = THREE.MathUtils.smoothstep(camDistMeters, handoffMeters, handoffMeters * 10);
-      const tailMix = 0.25 + 0.75 * farMix;
+      // Smoothly grow tails from exact Pass 2 local plume scale at handoff up to full Solar System tails
+      const distNorm = THREE.MathUtils.clamp(
+        (camDistMeters - handoffMeters) / 55_000_000,
+        0,
+        1
+      );
+      const widthScale = THREE.MathUtils.lerp(minWidthScale, 1.0, Math.pow(distNorm, 0.8));
+      const ionLenScale = THREE.MathUtils.lerp(
+        minIonLenScale,
+        0.42 + 0.78 * activity,
+        Math.pow(distNorm, 0.65)
+      );
+      const dustLenScale = THREE.MathUtils.lerp(
+        minDustLenScale,
+        0.38 + 0.72 * activity,
+        Math.pow(distNorm, 0.65)
+      );
+      const intensityBlend = THREE.MathUtils.smoothstep(camDistMeters, handoffMeters, 40_000_000);
 
       // Ion tail points strictly anti-sunward
       _tmpDir.copy(antiSunDir).normalize();
       ionTail.quaternion.setFromUnitVectors(_zForward, _tmpDir);
-      ionTail.scale.set(1, 1, 0.42 + 0.78 * activity);
+      ionTail.scale.set(widthScale, widthScale, ionLenScale);
       ionTail.material.uniforms.uTime.value = elapsedSec;
-      ionTail.material.uniforms.uIntensity.value = (0.22 + 0.56 * activity) * tailMix;
+      ionTail.material.uniforms.uIntensity.value = THREE.MathUtils.lerp(
+        0.36,
+        0.22 + 0.56 * activity,
+        intensityBlend
+      );
 
       // Dust tail sweeps smoothly between anti-sunward and anti-velocity orbital wake
       _tmpDustDir.copy(_tmpDir).multiplyScalar(0.76);
@@ -336,16 +363,37 @@ export function createCometSpaceVisuals(body, spaceScale) {
       }
       _tmpDustDir.normalize();
       dustTail.quaternion.setFromUnitVectors(_zForward, _tmpDustDir);
-      dustTail.scale.set(1, 1, 0.38 + 0.72 * activity);
+      dustTail.scale.set(widthScale, widthScale, dustLenScale);
       dustTail.material.uniforms.uTime.value = elapsedSec;
-      dustTail.material.uniforms.uIntensity.value = (0.16 + 0.40 * activity) * tailMix;
+      dustTail.material.uniforms.uIntensity.value = THREE.MathUtils.lerp(
+        0.24,
+        0.16 + 0.40 * activity,
+        intensityBlend
+      );
 
-      // Coma halo matches Pass 2 local coma size/opacity at handoff and blooms cleanly as you zoom out
+      // Match Pass 2 localComa 1:1 at handoff, then cap angular diameter <= 34% of camera distance
+      // so the coma NEVER washes out the screen at intermediate altitudes!
       const fullComaScale = comaBaseScale * (0.65 + 0.65 * activity);
-      const comaScale = THREE.MathUtils.lerp(localComaSpaceScale, fullComaScale, farMix);
+      const handoffGrow = THREE.MathUtils.smoothstep(
+        camDistMeters,
+        handoffMeters,
+        handoffMeters * 6
+      );
+      const distCappedComa = Math.max(
+        localComaSpaceScale,
+        THREE.MathUtils.lerp(localComaSpaceScale, camDistMeters * spaceScale * 0.34, handoffGrow)
+      );
+      const comaScale = Math.min(fullComaScale, distCappedComa);
       comaSprite.scale.set(comaScale, comaScale, 1);
-      const fullOpacity = 0.28 + 0.65 * Math.min(1, activity);
-      comaMat.opacity = THREE.MathUtils.lerp(0.3, fullOpacity, farMix);
+
+      // Keep coma opacity airy at intermediate ranges, reaching full radiance once well outside coma
+      const fullOpacity = 0.28 + 0.62 * Math.min(1, activity);
+      const outsideMix = THREE.MathUtils.smoothstep(
+        camDistMeters * spaceScale,
+        fullComaScale * 0.8,
+        fullComaScale * 2.6
+      );
+      comaMat.opacity = THREE.MathUtils.lerp(0.30, fullOpacity, outsideMix);
     },
   };
 }
@@ -385,7 +433,7 @@ export class CometGlobe {
       color: new THREE.Color(cfg.comaColor || '#b8f0ff'),
       blending: THREE.AdditiveBlending,
       transparent: true,
-      opacity: 0.34,
+      opacity: 0.3,
       depthWrite: false,
       depthTest: true,
     });

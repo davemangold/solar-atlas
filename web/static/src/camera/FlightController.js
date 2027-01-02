@@ -1402,7 +1402,9 @@ export class FlightController {
 
   _updateOrbit(dt) {
     const anchor = this._getCurrentAnchor();
-    const damp = 1 - Math.exp(-10 * dt);
+    const smoothDt = Math.min(dt, 0.05);
+    const damp = 1 - Math.exp(-10 * smoothDt);
+    const zoomDamp = 1 - Math.exp(-11 * smoothDt);
 
     let dLon = this.desiredLonRad - this.lonRad;
     if (dLon > Math.PI) dLon -= Math.PI * 2;
@@ -1410,7 +1412,9 @@ export class FlightController {
 
     this.latRad += (this.desiredLatRad - this.latRad) * damp;
     this.lonRad = wrapLonDeg((this.lonRad + dLon * damp) * RAD2DEG) * DEG2RAD;
-    this.range += (this.desiredRange - this.range) * damp;
+    const logRange = Math.log(Math.max(1, this.range));
+    const logDesired = Math.log(Math.max(1, this.desiredRange));
+    this.range = Math.exp(logRange + (logDesired - logRange) * zoomDamp);
     this.tiltRad += (this.desiredTiltRad - this.tiltRad) * damp;
     this.headingRad += (this.desiredHeadingRad - this.headingRad) * damp;
 

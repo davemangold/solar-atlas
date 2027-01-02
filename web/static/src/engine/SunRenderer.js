@@ -237,9 +237,12 @@ const CORONA_FRAG = /* glsl */ `
     vec3 closestPt = c + rayDir * tClosest;
     float b = length(closestPt);
 
-    // Early-out outside the visible corona shell before evaluating streamer noise
+    // Early-out without discard so hardware Early-Z skips photosphere-occluded pixels!
     float radialT = clamp((b - 1.0) / max(0.05, uOuterScale - 1.0), 0.0, 1.0);
-    if (radialT >= 0.995) discard;
+    if (radialT >= 0.995) {
+      gl_FragColor = vec4(0.0);
+      return;
+    }
 
     float baseFalloff = pow(1.0 - radialT, 3.3);
     float innerFlare = exp(-max(0.0, b - 1.0) * 7.2) * 1.15;
@@ -256,14 +259,14 @@ const CORONA_FRAG = /* glsl */ `
     vec3 innerCol;
     vec3 outerCol;
     if (uMode == 1) {
-      innerCol = vec3(1.85, 0.48, 0.14);
-      outerCol = vec3(1.15, 0.14, 0.04);
+      innerCol = vec3(1.85, 0.44, 0.12);
+      outerCol = vec3(1.15, 0.12, 0.03);
     } else if (uMode == 2) {
-      innerCol = vec3(2.0, 1.38, 0.42);
-      outerCol = vec3(0.95, 0.42, 0.06);
+      innerCol = vec3(1.95, 1.18, 0.32);
+      outerCol = vec3(0.95, 0.36, 0.05);
     } else {
-      innerCol = vec3(2.15, 1.55, 0.72);
-      outerCol = vec3(1.45, 0.52, 0.10);
+      innerCol = vec3(1.95, 1.12, 0.34);
+      outerCol = vec3(1.35, 0.36, 0.04);
     }
 
     vec3 col = mix(innerCol, outerCol, smoothstep(0.0, 0.62, radialT));
@@ -404,8 +407,8 @@ export function createSunVisuals(radius, opts = {}) {
   const group = new THREE.Group();
 
   // 1. Animated boiling photosphere sphere (7 fast texture reads/pixel)
-  const segW = detail === 'local' ? 128 : 64;
-  const segH = detail === 'local' ? 96 : 48;
+  const segW = detail === 'local' ? 96 : 64;
+  const segH = detail === 'local' ? 64 : 48;
   const photoGeom = new THREE.SphereGeometry(radius, segW, segH);
   const photoMat = new THREE.ShaderMaterial({
     vertexShader: PHOTOSPHERE_VERT,
@@ -422,7 +425,7 @@ export function createSunVisuals(radius, opts = {}) {
   group.add(photosphere);
 
   // 2. Volumetric ray-impact-parameter corona shell (seamless at every distance)
-  const coronaGeom = new THREE.SphereGeometry(radius * outerCoronaScale, 72, 54);
+  const coronaGeom = new THREE.SphereGeometry(radius * outerCoronaScale, 64, 48);
   const coronaMat = new THREE.ShaderMaterial({
     vertexShader: CORONA_VERT,
     fragmentShader: CORONA_FRAG,
@@ -447,8 +450,8 @@ export function createSunVisuals(radius, opts = {}) {
   // 3. 3D glowing magnetic prominence loops arching off active regions
   const prominenceMats = [];
   const promGroup = new THREE.Group();
-  const tubeSegs = detail === 'local' ? 40 : 22;
-  const radialSegs = detail === 'local' ? 10 : 6;
+  const tubeSegs = detail === 'local' ? 32 : 22;
+  const radialSegs = detail === 'local' ? 8 : 6;
 
   for (const spec of PROMINENCE_SPECS) {
     const u1 = geodeticToUnit(spec.lat1 * DEG2RAD, spec.lon1 * DEG2RAD);
@@ -529,10 +532,11 @@ export function createSunVisuals(radius, opts = {}) {
 
       if (haloSprite) {
         const distRadii = camOffsetNorm.length();
-        // Radiate powerfully from planetary distances; gently soften right next to the photosphere
-        const farFade = THREE.MathUtils.smoothstep(distRadii, 1.5, 4.4);
-        haloSprite.material.opacity = 0.24 + 0.72 * farFade;
-        const dynamicScale = radius * (5.2 + 4.4 * farFade);
+        // Smoothly bloom starlight glare & diffraction spikes from 0% up close to 94% at planetary scale
+        const farFade = THREE.MathUtils.smoothstep(distRadii, 2.8, 8.5);
+        haloSprite.material.opacity = 0.94 * farFade;
+        haloSprite.visible = farFade > 0.005;
+        const dynamicScale = radius * (5.6 + 4.2 * farFade);
         haloSprite.scale.set(dynamicScale, dynamicScale, 1);
       }
     },
@@ -540,8 +544,10 @@ export function createSunVisuals(radius, opts = {}) {
 }
 
 /**
- * Pass 2 Local Globe adapter for the Sun, implementing the same interface as QuadtreeGlobe
- * so MultiPlanetEngine treats the Sun as a first-class flyable body.
+ * Lightweight Sun adapter for MultiPlanetEngine.
+ * The Sun renders exclusively via ONE unified high-detail rig in Pass 1 (SpaceScene)
+ * so zooming from close photosphere inspection out to System View has zero Pass 1 <-> Pass 2
+ * pop, preserves true 3D depth sorting against planets/comets, and avoids duplicate shaders.
  */
 export class SunGlobe {
   /**
@@ -552,17 +558,13 @@ export class SunGlobe {
     this.imageryLayerIndex = 0;
     this.visibleTileCount = 0;
     this.maxVisibleZoom = 0;
-
-    this.visuals = createSunVisuals(body.radius, { detail: 'local', includeHalo: false });
-    this.group = this.visuals.group;
-    this._camNorm = new THREE.Vector3();
-    this._invQuat = new THREE.Quaternion();
+    this.group = new THREE.Group();
   }
 
   prewarmRoots() {}
 
   isRootReady() {
-    return true;
+    return false;
   }
 
   setExaggeration() {}
@@ -570,33 +572,14 @@ export class SunGlobe {
   setSunDirection() {}
 
   setImageryLayer(layerIndex) {
-    const layer = this.body.imageryLayers[layerIndex] || this.body.imageryLayers[0];
     this.imageryLayerIndex = layerIndex;
-    this.visuals.setMode(layer?.solarMode ?? 0);
   }
 
-  setWireframe(enabled) {
-    this.visuals.setWireframe(enabled);
-  }
+  setWireframe() {}
 
   sampleDisplacedElevation() {
     return 0;
   }
 
-  /**
-   * @param {THREE.PerspectiveCamera} camera
-   * @param {number} _viewportHeight
-   * @param {number} _frameCount
-   * @param {number} [elapsedSec=0]
-   */
-  update(camera, _viewportHeight, _frameCount, elapsedSec = 0) {
-    if (this.body.orientationQuat) {
-      this.group.quaternion.copy(this.body.orientationQuat);
-      this._invQuat.copy(this.body.orientationQuat).invert();
-      this._camNorm.copy(camera.position).applyQuaternion(this._invQuat).divideScalar(this.body.radius);
-    } else {
-      this._camNorm.copy(camera.position).divideScalar(this.body.radius);
-    }
-    this.visuals.update(elapsedSec, this._camNorm);
-  }
+  update() {}
 }
