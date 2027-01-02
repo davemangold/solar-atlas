@@ -64,9 +64,9 @@ export function computeTileBounds(body, z, x, y) {
     const d = Math.hypot(c.x - center64.x, c.y - center64.y, c.z - center64.z);
     if (d > maxDist) maxDist = d;
   }
-  const reliefMargin = body.dem
-    ? Math.max(Math.abs(body.dem.maxElevation), Math.abs(body.dem.minElevation)) * 8
-    : 0;
+  const minBaseElev = body.dem ? body.dem.minElevation : 0;
+  const maxBaseElev = body.dem ? body.dem.maxElevation : 0;
+  const reliefMargin = Math.max(Math.abs(maxBaseElev), Math.abs(minBaseElev));
   const boundingRadius = maxDist + reliefMargin;
   const halfAngle = Math.min(Math.PI * 0.5, Math.hypot(lonSpan * cosMid, latSpan) * 0.55);
 
@@ -82,6 +82,9 @@ export function computeTileBounds(body, z, x, y) {
     midNormal,
     center64,
     arcLength,
+    surfaceRadius: maxDist,
+    minBaseElev,
+    maxBaseElev,
     boundingRadius,
     halfAngle,
   };
@@ -97,8 +100,16 @@ export function computeTileBounds(body, z, x, y) {
  * @param {Float32Array} elevations  // length = (segments+1)^2, meters
  * @param {number} exaggeration
  * @param {number} segments
+ * @param {{ u0: number, v0: number, uSpan: number, vSpan: number } | null} [uvRect]
  */
-export function buildTileGeometry(body, bounds, elevations, exaggeration, segments = TILE_SEGMENTS) {
+export function buildTileGeometry(
+  body,
+  bounds,
+  elevations,
+  exaggeration,
+  segments = TILE_SEGMENTS,
+  uvRect = null
+) {
   const cols = segments + 1;
   const mainVertCount = cols * cols;
   // 4 edge skirts: north, south, west, east (each has `cols` skirt vertices)
@@ -108,12 +119,12 @@ export function buildTileGeometry(body, bounds, elevations, exaggeration, segmen
   const positions = new Float32Array(totalVerts * 3);
   const normals = new Float32Array(totalVerts * 3);
   const uvs = new Float32Array(totalVerts * 2);
-  const unitDirs = new Float32Array(mainVertCount * 3);
+  const unitDirs = new Float64Array(mainVertCount * 3);
 
   const isEq = body.projection === 'equirectangular';
   const skirtDepth = Math.max(bounds.arcLength * 0.045, Math.min(2500, body.radius * 0.015));
 
-  // 1. Compute canonical unit normals and UVs for the main grid
+  // 1. Compute canonical unit normals for the main grid
   for (let iy = 0; iy < cols; iy++) {
     const fy = iy / segments;
     const lat = isEq
@@ -129,39 +140,15 @@ export function buildTileGeometry(body, bounds, elevations, exaggeration, segmen
       unitDirs[idx * 3] = u.x;
       unitDirs[idx * 3 + 1] = u.y;
       unitDirs[idx * 3 + 2] = u.z;
-
-      uvs[idx * 2] = fx;
-      uvs[idx * 2 + 1] = 1 - fy;
     }
   }
 
-  // 2. Copy UVs to skirt vertices so skirts inherit exact edge imagery
+  // 2. Populate main + skirt UVs (supports ancestor sub-rect placeholders and full [0..1] tiles)
   const northSkirtStart = mainVertCount;
   const southSkirtStart = northSkirtStart + cols;
   const westSkirtStart = southSkirtStart + cols;
   const eastSkirtStart = westSkirtStart + cols;
-
-  for (let i = 0; i < cols; i++) {
-    // North edge (iy = 0, ix = i)
-    const ni = i;
-    uvs[(northSkirtStart + i) * 2] = uvs[ni * 2];
-    uvs[(northSkirtStart + i) * 2 + 1] = uvs[ni * 2 + 1];
-
-    // South edge (iy = segments, ix = i)
-    const si = segments * cols + i;
-    uvs[(southSkirtStart + i) * 2] = uvs[si * 2];
-    uvs[(southSkirtStart + i) * 2 + 1] = uvs[si * 2 + 1];
-
-    // West edge (iy = i, ix = 0)
-    const wi = i * cols;
-    uvs[(westSkirtStart + i) * 2] = uvs[wi * 2];
-    uvs[(westSkirtStart + i) * 2 + 1] = uvs[wi * 2 + 1];
-
-    // East edge (iy = i, ix = segments)
-    const ei = i * cols + segments;
-    uvs[(eastSkirtStart + i) * 2] = uvs[ei * 2];
-    uvs[(eastSkirtStart + i) * 2 + 1] = uvs[ei * 2 + 1];
-  }
+  writeTileUVs(uvs, segments, uvRect);
 
   // 3. Build outward-facing CCW index buffer for main surface + 4 skirts
   const indices = [];
@@ -229,6 +216,63 @@ export function buildTileGeometry(body, bounds, elevations, exaggeration, segmen
 
   updateTileGeometryDisplacement(geometry, meshData, exaggeration);
   return { geometry, meshData };
+}
+
+function writeTileUVs(uvs, segments, uvRect) {
+  const cols = segments + 1;
+  const mainVertCount = cols * cols;
+  const u0 = uvRect ? uvRect.u0 : 0;
+  const v0 = uvRect ? uvRect.v0 : 0;
+  const uSpan = uvRect ? uvRect.uSpan : 1;
+  const vSpan = uvRect ? uvRect.vSpan : 1;
+
+  for (let iy = 0; iy < cols; iy++) {
+    const fy = iy / segments;
+    const v = 1 - (v0 + fy * vSpan);
+    for (let ix = 0; ix < cols; ix++) {
+      const fx = ix / segments;
+      const idx = iy * cols + ix;
+      uvs[idx * 2] = u0 + fx * uSpan;
+      uvs[idx * 2 + 1] = v;
+    }
+  }
+
+  const northSkirtStart = mainVertCount;
+  const southSkirtStart = northSkirtStart + cols;
+  const westSkirtStart = southSkirtStart + cols;
+  const eastSkirtStart = westSkirtStart + cols;
+
+  for (let i = 0; i < cols; i++) {
+    const ni = i;
+    uvs[(northSkirtStart + i) * 2] = uvs[ni * 2];
+    uvs[(northSkirtStart + i) * 2 + 1] = uvs[ni * 2 + 1];
+
+    const si = segments * cols + i;
+    uvs[(southSkirtStart + i) * 2] = uvs[si * 2];
+    uvs[(southSkirtStart + i) * 2 + 1] = uvs[si * 2 + 1];
+
+    const wi = i * cols;
+    uvs[(westSkirtStart + i) * 2] = uvs[wi * 2];
+    uvs[(westSkirtStart + i) * 2 + 1] = uvs[wi * 2 + 1];
+
+    const ei = i * cols + segments;
+    uvs[(eastSkirtStart + i) * 2] = uvs[ei * 2];
+    uvs[(eastSkirtStart + i) * 2 + 1] = uvs[ei * 2 + 1];
+  }
+}
+
+/**
+ * Update a tile mesh's UV coordinates in-place (e.g., when upgrading from an ancestor
+ * sub-rect placeholder texture to the tile's own full [0..1] crisp imagery texture).
+ *
+ * @param {THREE.BufferGeometry} geometry
+ * @param {number} segments
+ * @param {{ u0: number, v0: number, uSpan: number, vSpan: number } | null} [uvRect]
+ */
+export function updateTileGeometryUVs(geometry, segments = TILE_SEGMENTS, uvRect = null) {
+  const uvAttr = geometry.getAttribute('uv');
+  writeTileUVs(uvAttr.array, segments, uvRect);
+  uvAttr.needsUpdate = true;
 }
 
 /**

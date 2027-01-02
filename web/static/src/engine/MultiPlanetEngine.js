@@ -85,7 +85,7 @@ export class MultiPlanetEngine {
     // Shared tile fetch queue + per-body renderer instances
     this._tmpSunDir = new THREE.Vector3(0, 1, 0);
     this._tmpInvQuat = new THREE.Quaternion();
-    this.tileCache = new TileCache(20, 260);
+    this.tileCache = new TileCache(16, 320, 380);
     /** @type {Map<string, QuadtreeGlobe | SunGlobe | CometGlobe>} */
     this.globes = new Map();
     for (const body of BODIES) {

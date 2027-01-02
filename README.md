@@ -19,7 +19,7 @@ A single-binary Go + Three.js (standard JavaScript) web application featuring se
    - **Pass 1 (`SpaceScene`) -> Clear Depth -> Pass 2 (`LocalScene`):** Floating-origin wide-field Solar System (`160M km` far clip) seamlessly transitioning into tight-clipping high-res local globes, rings, or comet nuclei.
 
 4. **Spherical Quadtree Terrain & Real Planetary Data (`web/static/src/terrain/`, `web/static/assets/`)**
-   - Supports live **Web Mercator (`EPSG:3857`)** tiles, live **NASA Solar System Treks Equirectangular (`EPSG:4326`)** WMTS tiles, and embedded 2:1 global maps sliced on demand, with RTC tile meshes and proportional edge skirts.
+   - Supports live **Web Mercator (`EPSG:3857`)** tiles, live **NASA Solar System Treks Equirectangular (`EPSG:4326`)** WMTS tiles, and embedded 2:1 global maps sliced on demand, with direct-to-target LOD streaming, instant ancestor-UV placeholder tiles, decoupled dual-lane abortable `fetch` + off-thread `createImageBitmap` imagery decoding, tight elevation-centered culling spheres, Float64-derived RTC tile meshes, and proportional edge skirts.
    - **3D Terrain DEMs (8 worlds):** Earth (live AWS Terrarium tiles) plus 7 embedded global NASA PDS / USGS Terrarium DEMs: **Mercury** (MESSENGER), **Venus** (Magellan), **Moon** (LRO LOLA), **Mars** (MGS MOLA), **Phobos** (ESA/USGS HRSC), **Ceres** (Dawn HAMO), and **Pluto** (New Horizons).
    - **True Surface Imagery (21 solid/gaseous worlds):** Live NASA Trek mosaics for Mercury, Venus, Moon, Mars, Phobos, Ceres, Io, Europa, Ganymede, Enceladus, Titan, and Iapetus; ESRI / Sentinel-2 for Earth; embedded NASA/JPL/USGS & Solar System Scope (CC BY 4.0) global maps for Venus clouds, Ceres, Jupiter, Callisto, Saturn + rings, Uranus, Titania, Neptune, Triton, and Pluto.
 
